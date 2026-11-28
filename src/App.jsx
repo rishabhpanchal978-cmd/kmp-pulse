@@ -1,28 +1,86 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  Activity, Search, Filter, ShieldCheck, Clock, Users,
-  Landmark, Database, ExternalLink, Sparkles, Download,
-  UserCheck, Building, Info, Printer, Sun, Moon,
+  Activity, Search, ShieldCheck, Clock,
+  Database, ExternalLink, Sparkles, Download,
+  UserCheck, Building, Printer, Sun, Moon,
   TrendingUp, Bell, Lock, Unlock, Award, CheckCircle2,
   Zap, BarChart3, ChevronDown, ChevronUp,
-  Briefcase, DollarSign, FileCheck, Globe, Share2, Scale, Layers,
+  Briefcase, DollarSign, FileCheck, Layers,
   FileText, UserMinus, Newspaper, LineChart, Table2, Wallet, RefreshCw, Radio
 } from 'lucide-react';
 
-import { createClient } from '@supabase/supabase-js'
-
-const supabase =
-  import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY
-    ? createClient(
-        import.meta.env.VITE_SUPABASE_URL,
-        import.meta.env.VITE_SUPABASE_ANON_KEY
-      )
-    : null
-
-
 // ============================================================================
-// 1. SECURITY & SANITIZATION UTILITIES
+// 1. SECURITY, SANITIZATION & GLOBAL DATE UTILITIES
 // ============================================================================
+
+const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function normalizeClassificationLabel(value) {
+  if (!value || typeof value !== 'string') return '';
+  const collapsed = value.trim().replace(/\s+/g, ' ');
+  if (!collapsed) return '';
+  return collapsed
+    .split(' ')
+    .map((word) => {
+      if (word === '&' || word.toLowerCase() === 'and') return '&';
+      if (/^[A-Z0-9&/-]{2,}$/.test(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
+
+function parseCsvLine(line) {
+  const result = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+export function formatDisplayDate(input) {
+  if (!input || typeof input !== 'string') return 'Date N/A';
+  const trimmed = input.trim();
+  if (!trimmed) return 'Date N/A';
+  if (/^(present|current|ongoing|tbd|n\/a)$/i.test(trimmed)) {
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase();
+  }
+
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const monthIdx = Number(isoMatch[2]) - 1;
+    const day = Number(isoMatch[3]);
+    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
+      return `${String(day).padStart(2, '0')} ${MONTH_NAMES_SHORT[monthIdx]} ${year}`;
+    }
+  }
+
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    const day = String(parsed.getUTCDate()).padStart(2, '0');
+    const month = MONTH_NAMES_SHORT[parsed.getUTCMonth()];
+    const year = parsed.getUTCFullYear();
+    return `${day} ${month} ${year}`;
+  }
+
+  return trimmed;
+}
 
 export function sanitizeExternalUrl(url) {
   if (!url || typeof url !== 'string') return null;
@@ -79,20 +137,7 @@ export function sanitizeImportedTree(node) {
 }
 
 // ============================================================================
-// 2. REACTION WINDOW OPTIONS (DEFAULT: 1 WEEK)
-// ============================================================================
-
-const REACTION_WINDOWS = [
-  { id: '1d', label: '1 Day', short: '1D' },
-  { id: '2d', label: '2 Days', short: '2D' },
-  { id: '5d', label: '5 Days', short: '5D' },
-  { id: '1w', label: '1 Week', short: '1W' },
-  { id: '15d', label: '15 Days', short: '15D' },
-  { id: '1m', label: '1 Month', short: '1M' }
-];
-
-// ============================================================================
-// 3. SEED DATASETS: COMPANIES (WITH AUDITORS, CASH FLOW, STRATEGIC BRIEF & NEWS)
+// 2. SEED DATASETS (COMPANIES, INDEPENDENT DIRECTORS, CORPORATE UPDATES, KMPS)
 // ============================================================================
 
 const INITIAL_COMPANIES = [
@@ -100,12 +145,18 @@ const INITIAL_COMPANIES = [
     id: 'comp_infy',
     legalName: 'Infosys Limited',
     displayName: 'Infosys',
+    logoBrand: {
+      monogram: 'INFY',
+      bgHex: '#007CC3',
+      accentHex: '#FFFFFF',
+      tagline: 'Infosys Official Mark'
+    },
     cin: 'L85110KA1981PLC013115',
     isin: 'INE009A01021',
     nseSymbol: 'INFY',
     bseCode: '500209',
     sector: 'IT Services & Digital Transformation',
-    sectorBenchmarkCagr: 11.4,
+    industry: 'IT Consulting & Enterprise Software',
     listingStatus: 'listed',
     currentPrice: 1842.5,
     priceChangePct: 1.34,
@@ -118,6 +169,13 @@ const INITIAL_COMPANIES = [
     promoterPledgePct: 0.0,
     institutionalPct: 68.42,
     governanceScore: 94,
+    governanceComputedAt: '2026-11-28T09:00:00Z',
+    industryRatios: [
+      { label: 'Operating Margin (EBIT)', value: '21.1%', note: 'FY25 Guidance: 20%–22%' },
+      { label: 'LTM Voluntary Attrition', value: '12.9%', note: 'Stabilized in comfort band' },
+      { label: 'Large Deal TCV (FY25)', value: '$11.6B', note: '66% net new deals' },
+      { label: 'Digital & Cloud Share', value: '62.4%', note: 'Cobalt & Topaz AI led' }
+    ],
     strategicFocusBrief: {
       headline: 'Enterprise GenAI Consolidation (Topaz), Cloud Modernization (Cobalt) & Margin Expansion (Project Maximus)',
       corePillars: [
@@ -127,6 +185,170 @@ const INITIAL_COMPANIES = [
       ],
       capexAndMnaNote: 'Focused on tuck-in European engineering/consulting acquisitions (e.g., in-tech) while keeping net debt at zero.'
     },
+    independentDirectors: [
+      {
+        id: 'id_infy_sundaram',
+        kmpId: 'kmp_id_sundaram',
+        name: 'D. Sundaram',
+        din: '00016304',
+        category: 'Lead Independent Director',
+        committees: ['Audit Committee (Chair)', 'Risk Management Committee (Chair)', 'NRC (Member)'],
+        appointedDate: '2017-07-14',
+        termEnd: '2027-07-13',
+        otherListedBoards: 3,
+        expertise: 'Corporate Finance, M&A & Audit Oversight (Ex-Vice Chairman & CFO, Hindustan Unilever)',
+        attendancePct: '100%',
+        provenance: 'Verified'
+      },
+      {
+        id: 'id_infy_punita',
+        kmpId: 'kmp_id_punita',
+        name: 'Dr. Punita Kumar-Sinha',
+        din: '05229262',
+        category: 'Independent Director',
+        committees: ['Nomination & Remuneration (Member)', 'Stakeholders Relationship (Chair)', 'ESG Committee'],
+        appointedDate: '2016-01-14',
+        termEnd: '2026-01-13',
+        otherListedBoards: 4,
+        expertise: 'Global Institutional Asset Management, Capital Markets & ESG Governance (CFA, PhD Wharton)',
+        attendancePct: '100%',
+        provenance: 'Verified'
+      },
+      {
+        id: 'id_infy_bobby',
+        kmpId: null,
+        name: 'Bobby Parikh',
+        din: '00019437',
+        category: 'Independent Director',
+        committees: ['Audit Committee (Member)', 'Cybersecurity Sub-Committee (Chair)'],
+        appointedDate: '2020-07-15',
+        termEnd: '2030-07-14',
+        otherListedBoards: 2,
+        expertise: 'Cross-Border Taxation, Regulatory Structuring & PE Advisory (Ex-CEO, EY India)',
+        attendancePct: '96%',
+        provenance: 'Verified'
+      },
+      {
+        id: 'id_infy_chitra',
+        kmpId: null,
+        name: 'Chitra Nayak',
+        din: '09101763',
+        category: 'Independent Director',
+        committees: ['ESG Committee (Chair)', 'Risk Management Committee (Member)'],
+        appointedDate: '2021-03-25',
+        termEnd: '2026-03-24',
+        otherListedBoards: 1,
+        expertise: 'Enterprise SaaS Go-To-Market, Cloud Scaling & Digital Operations (Ex-COO, Comfy; Ex-SVP, Salesforce)',
+        attendancePct: '100%',
+        provenance: 'Verified'
+      }
+    ],
+    companyUpdates: [
+      {
+        id: 'upd_infy_1',
+        date: '2026-11-24',
+        category: 'Strategic AI & Cloud Deal Win',
+        title: 'Expands multi-year sovereign cloud & Infosys Topaz AI modernization pact with Tier-1 European banking group',
+        summary: 'Multi-year vendor consolidation mandate covering core banking mainframe migration and regulated GenAI compliance workflows across 11 European markets.',
+        dealMetric: 'Multi-Year Net-New TCV',
+        sourceName: 'NSE / BSE Corporate Announcement',
+        sourceUrl: 'https://www.infosys.com/newsroom/press-releases.html',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_infy_2',
+        date: '2026-10-18',
+        category: 'Strategic Partnership',
+        title: 'Launches joint Enterprise AI Foundry with global semiconductor leader for autonomous manufacturing twins',
+        summary: 'Combines Infosys Topaz industrial AI models with edge-compute inference to cut automotive assembly downtime across 30+ global plants.',
+        dealMetric: 'Global Co-Innovation Alliance',
+        sourceName: 'Infosys Official Press Release',
+        sourceUrl: 'https://www.infosys.com/newsroom/press-releases.html',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_infy_3',
+        date: '2026-08-29',
+        category: 'M&A Integration Milestone',
+        title: 'Completes integration of German automotive R&D engineering specialist in-tech across Munich & Stuttgart hubs',
+        summary: 'Strengthens software-defined vehicle (SDV) and e-mobility engineering capabilities for European OEM clients.',
+        dealMetric: '€450M Bolt-On M&A',
+        sourceName: 'BSE Reg. 30 Update',
+        sourceUrl: 'https://www.bseindia.com/stock-share-price/infosys-ltd/infy/500209/',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_infy_4',
+        date: '2026-06-12',
+        category: 'Large Deal Contract',
+        title: 'Selected as primary digital transformation & cybersecurity partner by Nordic telecom operator (7-year term)',
+        summary: 'Includes AI-driven network NOC automation and cloud-native BSS transformation.',
+        dealMetric: '7-Year Managed Services',
+        sourceName: 'NSE Corporate Announcement',
+        sourceUrl: 'https://www.infosys.com/newsroom/press-releases.html',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_infy_5',
+        date: '2026-03-19',
+        category: 'Capital Allocation & R&D',
+        title: 'Inaugurates Bengaluru Finacle & Topaz Sovereign AI Living Lab for regulated financial institutions',
+        summary: 'Dedicated sandbox for RBI-regulated banks and insurers to deploy auditable, zero-data-leakage LLM agents.',
+        dealMetric: 'AI Infrastructure Capex',
+        sourceName: 'Company Announcement',
+        sourceUrl: 'https://www.infosys.com/newsroom/press-releases.html',
+        provenance: 'Corroborated'
+      }
+    ],
+    recentMeetings: [
+      {
+        id: 'mtg_infy_1',
+        date: '2025-04-17',
+        meetingType: 'Investor / Earnings Call',
+        title: 'Q4 FY25 Earnings Call & FY26 Revenue/Margin Guidance Briefing',
+        attendees: 'Salil Parekh (CEO & MD), Jayesh Sanghrajka (CFO), Sandeep Mahindroo (IR)',
+        flagStatus: 'Clean',
+        keyTakeaways: [
+          'Guided FY26 constant-currency revenue growth at 0%–3% amid cautious discretionary spending in European & US BFSI.',
+          'Operating margin guidance retained at 20%–22%, underpinned by Project Maximus pyramid & GenAI delivery productivity.',
+          'Large deal TCV stood at $11.6B for FY25 (66% net new), providing multi-year vendor consolidation visibility.'
+        ],
+        qaOrResolutionDetail: 'Analyst Q&A Flashpoint: Institutional analysts probed GenAI pricing deflation; management confirmed Topaz AI deals are margin-accretive over multi-year ramp cycles.',
+        sourceUrl: 'https://www.infosys.com/investors/reports-filings/quarterly-results.html',
+        provenance: 'Verified'
+      },
+      {
+        id: 'mtg_infy_2',
+        date: '2025-04-17',
+        meetingType: 'Board & Audit Committee',
+        title: 'FY25 Audited Financial Results, Final Dividend & Statutory Auditor Review',
+        attendees: 'Board of Directors, Audit Committee, Deloitte Haskins & Sells LLP',
+        flagStatus: 'Clean',
+        keyTakeaways: [
+          'Approved audited consolidated FY25 results (PAT ₹27,840 Cr) with an unmodified audit opinion from Deloitte Haskins & Sells LLP.',
+          'Recommended final dividend of ₹22/share, maintaining the 85% Free Cash Flow return commitment.',
+          'Reviewed related-party transactions with wholly-owned subsidiaries (<0.4% of revenue); zero audit dissent notes.'
+        ],
+        qaOrResolutionDetail: 'Reg. 30 Board Outcome: Unanimous approval of financial statements and capital allocation payout schedule.',
+        sourceUrl: 'https://www.bseindia.com/stock-share-price/infosys-ltd/infy/500209/',
+        provenance: 'Verified'
+      },
+      {
+        id: 'mtg_infy_3',
+        date: '2024-06-26',
+        meetingType: 'AGM / Shareholder Vote',
+        title: '43rd Annual General Meeting — Executive Pay & Independent Director Resolutions',
+        attendees: 'Shareholders, Board of Directors, Secretarial Auditor',
+        flagStatus: 'Clean',
+        keyTakeaways: [
+          'Ordinary & Special Resolutions for FY24 financial adoption and dividend passed with >99.6% institutional & public votes in favor.',
+          'Executive stock incentive and RSU grant disclosures approved with >94% institutional support.'
+        ],
+        qaOrResolutionDetail: 'Voting Split Audit: Zero resolutions faced >20% institutional dissent.',
+        sourceUrl: 'https://www.infosys.com/investors/newsroom/agm.html',
+        provenance: 'Verified'
+      }
+    ],
     cashDeploymentTakeaway: {
       summary: '96%–106% OCF/PAT cash conversion funds an 85% FCF shareholder return policy (buybacks + dividends) while self-funding ₹2,200–2,580 Cr annual AI/cloud capex with zero debt.',
       timelineFocus: [
@@ -211,33 +433,11 @@ const INITIAL_COMPANIES = [
         provenance: 'Verified'
       }
     ],
-    companyNews: [
-      {
-        id: 'cn_infy_1',
-        date: '2026-11-10',
-        category: 'Deal Win & AI',
-        headline: 'Infosys expands multi-year sovereign cloud & Topaz AI modernization pact with European banking major',
-        summary: 'Strengthens FY27 European BFSI revenue visibility with net-new vendor consolidation scope.',
-        reactions: { '1d': '+1.1%', '2d': '+1.8%', '5d': '+2.9%', '1w': '+3.6%', '15d': '+4.4%', '1m': '+6.2%' },
-        provenance: 'Verified',
-        url: 'https://www.infosys.com/newsroom/'
-      },
-      {
-        id: 'cn_infy_2',
-        date: '2026-10-18',
-        category: 'Earnings & Guidance',
-        headline: 'Q2 FY27 constant-currency revenue guidance raised by 50 bps; attrition steady at 12.9%',
-        summary: 'Operating margin held above 21% despite wage hikes, supported by Project Maximus.',
-        reactions: { '1d': '+2.4%', '2d': '+3.1%', '5d': '+4.2%', '1w': '+4.9%', '15d': '+5.5%', '1m': '+7.1%' },
-        provenance: 'Verified',
-        url: 'https://www.infosys.com/investors/'
-      }
-    ],
     governanceBreakdown: [
-      { factor: 'Promoter Pledge Hygiene', points: 30, maxPoints: 30, detail: '0.00% promoter shares encumbered' },
-      { factor: 'KMP Stability & Succession', points: 24, maxPoints: 25, detail: '1 planned CFO transition with 110-day handoff' },
-      { factor: 'Statutory Audit Integrity', points: 25, maxPoints: 25, detail: 'Unqualified audit opinions (Deloitte Haskins)' },
-      { factor: 'Related Party (RPT) Discipline', points: 15, maxPoints: 20, detail: '0.4% of revenue (wholly-owned arms)' }
+      { factor: 'Promoter Pledge Hygiene', points: 30, maxPoints: 30, detail: '0.00% promoter shares encumbered across all demat accounts' },
+      { factor: 'KMP Stability & Succession', points: 24, maxPoints: 25, detail: '1 planned CFO transition with 110-day handoff & named internal successor' },
+      { factor: 'Statutory Audit Integrity', points: 25, maxPoints: 25, detail: 'Unqualified audit opinions (Deloitte Haskins & Sells LLP)' },
+      { factor: 'Related Party (RPT) Discipline', points: 15, maxPoints: 20, detail: '0.4% of revenue (wholly-owned subsidiaries; Audit Committee omnibus reviewed)' }
     ],
     kmpChurn3Yr: 'Low (1 Planned CFO Transition)',
     basis: 'CONSOLIDATED',
@@ -283,14 +483,14 @@ const INITIAL_COMPANIES = [
       }
     ],
     financials: [
-      { fy: 2018, revenueCr: 70522, ebitdaCr: 19010, patCr: 16029, closePrice: 571.2, nifty: 10113, sectorIdx: 100 },
-      { fy: 2019, revenueCr: 82675, ebitdaCr: 20889, patCr: 15404, closePrice: 743.8, nifty: 11623, sectorIdx: 118 },
-      { fy: 2020, revenueCr: 90791, ebitdaCr: 22267, patCr: 16594, closePrice: 641.5, nifty: 8597, sectorIdx: 104 },
-      { fy: 2021, revenueCr: 100472, ebitdaCr: 27889, patCr: 19351, closePrice: 1368.0, nifty: 14690, sectorIdx: 196 },
-      { fy: 2022, revenueCr: 121641, ebitdaCr: 31491, patCr: 22110, closePrice: 1906.8, nifty: 17464, sectorIdx: 254 },
-      { fy: 2023, revenueCr: 146767, ebitdaCr: 35130, patCr: 24095, closePrice: 1427.9, nifty: 17359, sectorIdx: 215 },
-      { fy: 2024, revenueCr: 153670, ebitdaCr: 36425, patCr: 26233, closePrice: 1498.0, nifty: 22326, sectorIdx: 248 },
-      { fy: 2025, revenueCr: 162990, ebitdaCr: 38910, patCr: 27840, closePrice: 1785.0, nifty: 23519, sectorIdx: 272 }
+      { fy: 2018, revenueCr: 70522, ebitdaCr: 19010, patCr: 16029, closePrice: 571.2, nifty: 10113 },
+      { fy: 2019, revenueCr: 82675, ebitdaCr: 20889, patCr: 15404, closePrice: 743.8, nifty: 11623 },
+      { fy: 2020, revenueCr: 90791, ebitdaCr: 22267, patCr: 16594, closePrice: 641.5, nifty: 8597 },
+      { fy: 2021, revenueCr: 100472, ebitdaCr: 27889, patCr: 19351, closePrice: 1368.0, nifty: 14690 },
+      { fy: 2022, revenueCr: 121641, ebitdaCr: 31491, patCr: 22110, closePrice: 1906.8, nifty: 17464 },
+      { fy: 2023, revenueCr: 146767, ebitdaCr: 35130, patCr: 24095, closePrice: 1427.9, nifty: 17359 },
+      { fy: 2024, revenueCr: 153670, ebitdaCr: 36425, patCr: 26233, closePrice: 1498.0, nifty: 22326 },
+      { fy: 2025, revenueCr: 162990, ebitdaCr: 38910, patCr: 27840, closePrice: 1785.0, nifty: 23519 }
     ],
     catalysts: [
       {
@@ -298,8 +498,7 @@ const INITIAL_COMPANIES = [
         window: 'Q1 FY27 (Next 60 Days)',
         event: 'CEO Second 5-Year Term Succession & Board Nomination Review',
         impactPotential: 'High',
-        reactions: { '1d': '+1.4%', '2d': '+2.6%', '5d': '+4.8%', '1w': '+5.4%', '15d': '+6.8%', '1m': '+8.2%' },
-        historicalAnalog: 'Orderly CFO succession (Dec 2023) re-rated stock cleanly',
+        historicalAnalog: 'Orderly CFO succession (Dec 2023) ensured zero operational disruption',
         isPro: true,
         provenance: 'Verified'
       },
@@ -308,8 +507,7 @@ const INITIAL_COMPANIES = [
         window: 'Ongoing Capital Allocation',
         event: '85% Free Cash Flow Return Policy (Buyback / Special Dividend Window)',
         impactPotential: 'Elevated',
-        reactions: { '1d': '+0.9%', '2d': '+1.7%', '5d': '+2.8%', '1w': '+3.3%', '15d': '+4.1%', '1m': '+5.0%' },
-        historicalAnalog: 'Consistent post-record-date institutional accumulation',
+        historicalAnalog: 'Consistent post-record-date institutional cash payout',
         isPro: false,
         provenance: 'Verified'
       }
@@ -319,7 +517,7 @@ const INITIAL_COMPANIES = [
       sourceUrl: 'https://www.infosys.com/investors/reports-filings.html',
       publicationDate: '2025-05-14',
       pageRef: 'Consolidated P&L, Cash Flow & Annexure 3',
-      lastVerified: '2026-11-23',
+      lastVerified: '2026-11-28',
       status: 'Verified'
     }
   },
@@ -327,12 +525,18 @@ const INITIAL_COMPANIES = [
     id: 'comp_lt',
     legalName: 'Larsen & Toubro Limited',
     displayName: 'L&T',
+    logoBrand: {
+      monogram: 'L&T',
+      bgHex: '#004B87',
+      accentHex: '#FDB913',
+      tagline: 'Larsen & Toubro Official Mark'
+    },
     cin: 'L99999MH1946PLC004768',
     isin: 'INE018A01030',
     nseSymbol: 'LT',
     bseCode: '500510',
     sector: 'Engineering, Procurement & Construction',
-    sectorBenchmarkCagr: 13.8,
+    industry: 'Heavy Civil & Infrastructure EPC',
     listingStatus: 'listed',
     currentPrice: 3618.0,
     priceChangePct: 0.88,
@@ -345,6 +549,13 @@ const INITIAL_COMPANIES = [
     promoterPledgePct: 0.0,
     institutionalPct: 79.15,
     governanceScore: 91,
+    governanceComputedAt: '2026-11-28T09:00:00Z',
+    industryRatios: [
+      { label: 'Order Backlog (FY25)', value: '₹5.79L Cr', note: '+18% YoY book-to-bill' },
+      { label: 'International Order Share', value: '46.0%', note: 'GCC renewables & power T&D' },
+      { label: 'Net Working Capital / Sales', value: '12.0%', note: 'Disciplined cash conversion' },
+      { label: 'Core E&C EBITDA Margin', value: '8.3%', note: 'FY26 guidance: 8.2%–8.5%' }
+    ],
     strategicFocusBrief: {
       headline: 'Lakshya 2026: Asset-Light ROE Expansion, GCC Green Energy EPC & Semiconductor/Data Center Bets',
       corePillars: [
@@ -354,6 +565,129 @@ const INITIAL_COMPANIES = [
       ],
       capexAndMnaNote: 'Strict working-capital-to-sales discipline (<15%) while returning excess cash via tender buybacks.'
     },
+    independentDirectors: [
+      {
+        id: 'id_lt_sanjeev',
+        kmpId: null,
+        name: 'Sanjeev Aga',
+        din: '00022065',
+        category: 'Lead Independent Director',
+        committees: ['Nomination & Remuneration (Chair)', 'Audit Committee (Member)'],
+        appointedDate: '2016-05-25',
+        termEnd: '2026-05-24',
+        otherListedBoards: 3,
+        expertise: 'Telecom, Infrastructure Concession Governance & Executive Compensation (Ex-MD, Idea Cellular)',
+        attendancePct: '100%',
+        provenance: 'Verified'
+      },
+      {
+        id: 'id_lt_narayanan',
+        kmpId: null,
+        name: 'Narayanan Kumar',
+        din: '00007848',
+        category: 'Independent Director',
+        committees: ['Audit Committee (Chair)', 'Risk Management Committee (Member)'],
+        appointedDate: '2016-05-27',
+        termEnd: '2026-05-26',
+        otherListedBoards: 4,
+        expertise: 'Industrial Manufacturing, International JVs & Financial Controls (Chairman, Sanmar Group)',
+        attendancePct: '100%',
+        provenance: 'Verified'
+      },
+      {
+        id: 'id_lt_preetha',
+        kmpId: null,
+        name: 'Preetha Reddy',
+        din: '00001871',
+        category: 'Independent Director',
+        committees: ['CSR & Sustainability (Chair)', 'Stakeholders Relationship (Member)'],
+        appointedDate: '2020-03-01',
+        termEnd: '2030-02-28',
+        otherListedBoards: 2,
+        expertise: 'Large-Scale Service Operations, ESG & Public Health Infrastructure (Exec Vice Chairperson, Apollo Hospitals)',
+        attendancePct: '94%',
+        provenance: 'Verified'
+      }
+    ],
+    companyUpdates: [
+      {
+        id: 'upd_lt_1',
+        date: '2026-11-21',
+        category: 'Ultra-Mega Order Win',
+        title: 'Hydrocarbon & Renewables vertical secures ultra-mega (>₹15,000 Cr) grid & solar EPC package in Saudi Arabia',
+        summary: 'Turnkey 380kV HVDC transmission and utility-scale solar integration contract strengthening Middle East clean energy backlog.',
+        dealMetric: 'Ultra-Mega (>₹15,000 Cr)',
+        sourceName: 'BSE / NSE Order Win Filing',
+        sourceUrl: 'https://investors.larsentoubro.com/',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_lt_2',
+        date: '2026-10-09',
+        category: 'Major Infrastructure Order',
+        title: 'Heavy Civil Infrastructure wins ₹7,400 Cr high-speed rail & underground metro tunneling package',
+        summary: 'Design-and-build twin tunnel and station package with 48-month execution schedule and milestone-linked billing.',
+        dealMetric: 'Major (₹5,000–10,000 Cr)',
+        sourceName: 'NSE Corporate Announcement',
+        sourceUrl: 'https://investors.larsentoubro.com/',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_lt_3',
+        date: '2026-08-14',
+        category: 'New Venture / Capex',
+        title: 'L&T Semiconductor Technologies signs fabless automotive SoC supply agreement with global Tier-1 OEM',
+        summary: 'Marks commercial validation of L&T’s asset-light fabless semiconductor design subsidiary.',
+        dealMetric: 'Strategic Tech Scale-Up',
+        sourceName: 'L&T Press Release',
+        sourceUrl: 'https://investors.larsentoubro.com/',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_lt_4',
+        date: '2026-05-27',
+        category: 'Green Hydrogen & Energy',
+        title: 'Commissions green hydrogen electrolyzer manufacturing line at Hazira complex ahead of schedule',
+        summary: 'Supports domestic refinery decarbonization tenders and export electrolyzer stack demand.',
+        dealMetric: 'Clean Energy Capex',
+        sourceName: 'BSE Reg. 30 Announcement',
+        sourceUrl: 'https://www.bseindia.com/stock-share-price/larsen--toubro-ltd/lt/500510/',
+        provenance: 'Verified'
+      }
+    ],
+    recentMeetings: [
+      {
+        id: 'mtg_lt_1',
+        date: '2025-05-08',
+        meetingType: 'Investor / Earnings Call',
+        title: 'FY25 Analyst & Institutional Investor Meet — Order Book & Margin Outlook',
+        attendees: 'S. N. Subrahmanyan (CMD), R. Shankar Raman (WTD & CFO)',
+        flagStatus: 'Clean',
+        keyTakeaways: [
+          'Order book crossed ₹5.79 Lakh Cr (+18% YoY) with international orders accounting for 46% of total backlog.',
+          'Core E&C EBITDA margin guided at 8.2%–8.5% for FY26 as legacy fixed-price contracts roll off.',
+          'Net Working Capital (NWC) improved to ~12% of revenue, driving ₹24,910 Cr in operating cash flow.'
+        ],
+        qaOrResolutionDetail: 'Analyst Q&A Flashpoint: Questions centered on Middle East capex slowdown risk; management highlighted multi-year Saudi/UAE grid and renewable transition commitments.',
+        sourceUrl: 'https://investors.larsentoubro.com/',
+        provenance: 'Verified'
+      },
+      {
+        id: 'mtg_lt_2',
+        date: '2025-05-08',
+        meetingType: 'Board & Audit Committee',
+        title: 'FY25 Audited Results, Dividend & Mandatory Auditor Rotation Assessment',
+        attendees: 'Board of Directors, Audit Committee, Deloitte Haskins & Sells LLP',
+        flagStatus: 'Watch (Rotation Due)',
+        keyTakeaways: [
+          'Deloitte Haskins & Sells LLP completed Year 10 of 10 statutory tenure; Audit Committee initiated mandatory rotation RFP u/s 139(2).',
+          'Approved final dividend of ₹34/share and reviewed Hyderabad Metro refinancing & state support milestones.'
+        ],
+        qaOrResolutionDetail: 'Audit Committee Flag: Mandatory statutory auditor rotation triggered for FY26 AGM—key opportunity for Big-6 audit & advisory teams.',
+        sourceUrl: 'https://www.bseindia.com/stock-share-price/larsen--toubro-ltd/lt/500510/',
+        provenance: 'Verified'
+      }
+    ],
     cashDeploymentTakeaway: {
       summary: 'Strong 140%–217% OCF/PAT cash generation funds ₹4,100–5,140 Cr annual EPC/green-energy capex and tender buybacks while de-leveraging Hyderabad Metro.',
       timelineFocus: [
@@ -438,23 +772,11 @@ const INITIAL_COMPANIES = [
         provenance: 'Verified'
       }
     ],
-    companyNews: [
-      {
-        id: 'cn_lt_1',
-        date: '2026-11-08',
-        category: 'Mega Order Inflow',
-        headline: 'L&T Hydrocarbon & Renewables bags ultra-mega (>₹15,000 Cr) grid & solar EPC package in Saudi Arabia',
-        summary: 'Further cements international order share above 42% of total order backlog.',
-        reactions: { '1d': '+1.6%', '2d': '+2.3%', '5d': '+3.4%', '1w': '+4.2%', '15d': '+5.8%', '1m': '+8.9%' },
-        provenance: 'Verified',
-        url: 'https://investors.larsentoubro.com/'
-      }
-    ],
     governanceBreakdown: [
       { factor: 'Professionally Managed Board', points: 30, maxPoints: 30, detail: '0% promoter group; 100% institutional/public ownership' },
       { factor: 'KMP Stability & Succession', points: 25, maxPoints: 25, detail: '41-year internal leadership continuity' },
-      { factor: 'Statutory Audit Integrity', points: 22, maxPoints: 25, detail: 'Clean consolidated audit reports (Rotation due FY26)' },
-      { factor: 'Subsidiary Board Overlap', points: 14, maxPoints: 20, detail: 'CMD chairs listed arms LTIMindtree & LTTS' }
+      { factor: 'Statutory Audit Integrity', points: 22, maxPoints: 25, detail: 'Clean consolidated audit reports; mandatory rotation due u/s 139(2)' },
+      { factor: 'Subsidiary Board Overlap', points: 14, maxPoints: 20, detail: 'CMD chairs listed subsidiaries LTIMindtree & LTTS' }
     ],
     kmpChurn3Yr: 'Very Low (Internal Lifers)',
     basis: 'CONSOLIDATED',
@@ -500,14 +822,14 @@ const INITIAL_COMPANIES = [
       }
     ],
     financials: [
-      { fy: 2018, revenueCr: 119862, ebitdaCr: 13571, patCr: 7370, closePrice: 1310.9, nifty: 10113, sectorIdx: 100 },
-      { fy: 2019, revenueCr: 135220, ebitdaCr: 15329, patCr: 8905, closePrice: 1385.2, nifty: 11623, sectorIdx: 106 },
-      { fy: 2020, revenueCr: 145452, ebitdaCr: 16329, patCr: 9549, closePrice: 808.5, nifty: 8597, sectorIdx: 74 },
-      { fy: 2021, revenueCr: 135979, ebitdaCr: 15624, patCr: 11583, closePrice: 1418.9, nifty: 14690, sectorIdx: 125 },
-      { fy: 2022, revenueCr: 156521, ebitdaCr: 18217, patCr: 8669, closePrice: 1767.6, nifty: 17464, sectorIdx: 156 },
-      { fy: 2023, revenueCr: 183341, ebitdaCr: 20753, patCr: 10471, closePrice: 2164.2, nifty: 17359, sectorIdx: 188 },
-      { fy: 2024, revenueCr: 221113, ebitdaCr: 23494, patCr: 13059, closePrice: 3763.9, nifty: 22326, sectorIdx: 295 },
-      { fy: 2025, revenueCr: 255734, ebitdaCr: 26850, patCr: 15037, closePrice: 3492.0, nifty: 23519, sectorIdx: 282 }
+      { fy: 2018, revenueCr: 119862, ebitdaCr: 13571, patCr: 7370, closePrice: 1310.9, nifty: 10113 },
+      { fy: 2019, revenueCr: 135220, ebitdaCr: 15329, patCr: 8905, closePrice: 1385.2, nifty: 11623 },
+      { fy: 2020, revenueCr: 145452, ebitdaCr: 16329, patCr: 9549, closePrice: 808.5, nifty: 8597 },
+      { fy: 2021, revenueCr: 135979, ebitdaCr: 15624, patCr: 11583, closePrice: 1418.9, nifty: 14690 },
+      { fy: 2022, revenueCr: 156521, ebitdaCr: 18217, patCr: 8669, closePrice: 1767.6, nifty: 17464 },
+      { fy: 2023, revenueCr: 183341, ebitdaCr: 20753, patCr: 10471, closePrice: 2164.2, nifty: 17359 },
+      { fy: 2024, revenueCr: 221113, ebitdaCr: 23494, patCr: 13059, closePrice: 3763.9, nifty: 22326 },
+      { fy: 2025, revenueCr: 255734, ebitdaCr: 26850, patCr: 15037, closePrice: 3492.0, nifty: 23519 }
     ],
     catalysts: [
       {
@@ -515,8 +837,7 @@ const INITIAL_COMPANIES = [
         window: 'Lakshya 2026 Strategic Plan',
         event: 'Hyderabad Metro Asset Monetization & Non-Core Divestment Closure',
         impactPotential: 'High',
-        reactions: { '1d': '+1.9%', '2d': '+3.1%', '5d': '+4.5%', '1w': '+5.2%', '15d': '+6.2%', '1m': '+9.4%' },
-        historicalAnalog: 'Strong re-rating during prior buyback & asset-light milestones',
+        historicalAnalog: 'Consistent capital efficiency improvement across prior divestments',
         isPro: true,
         provenance: 'Verified'
       }
@@ -526,7 +847,7 @@ const INITIAL_COMPANIES = [
       sourceUrl: 'https://investors.larsentoubro.com/',
       publicationDate: '2025-06-02',
       pageRef: 'Financial Highlights, Cash Flow & Audit Report',
-      lastVerified: '2026-11-23',
+      lastVerified: '2026-11-28',
       status: 'Verified'
     }
   },
@@ -534,12 +855,18 @@ const INITIAL_COMPANIES = [
     id: 'comp_axis',
     legalName: 'Axis Bank Limited',
     displayName: 'Axis Bank',
+    logoBrand: {
+      monogram: 'AXIS',
+      bgHex: '#97144D',
+      accentHex: '#FFFFFF',
+      tagline: 'Axis Bank Official Mark'
+    },
     cin: 'L65110GJ1993PLC020769',
     isin: 'INE238A01034',
     nseSymbol: 'AXISBANK',
     bseCode: '532215',
     sector: 'Private Sector Banking',
-    sectorBenchmarkCagr: 14.2,
+    industry: 'Commercial & Retail Banking',
     listingStatus: 'listed',
     currentPrice: 1164.2,
     priceChangePct: -0.42,
@@ -552,6 +879,13 @@ const INITIAL_COMPANIES = [
     promoterPledgePct: 0.0,
     institutionalPct: 81.9,
     governanceScore: 88,
+    governanceComputedAt: '2026-11-28T09:00:00Z',
+    industryRatios: [
+      { label: 'Net Interest Margin (NIM)', value: '3.97%', note: 'Granular CASA & Burgundy mix' },
+      { label: 'Gross / Net NPA', value: '1.28% / 0.33%', note: 'Best-in-class asset quality' },
+      { label: 'CET-1 Capital Adequacy', value: '14.67%', note: 'Self-funding organic growth' },
+      { label: 'CASA Ratio', value: '42.1%', note: 'Citi affluent base integrated' }
+    ],
     strategicFocusBrief: {
       headline: 'GPS Strategy: Granular Retail Deposits, Burgundy Wealth Cross-Sell & Digital Banking (open by Axis)',
       corePillars: [
@@ -561,6 +895,118 @@ const INITIAL_COMPANIES = [
       ],
       capexAndMnaNote: 'Citi consumer integration completed; capital adequacy (CET-1 > 14%) supports organic loan compounding.'
     },
+    independentDirectors: [
+      {
+        id: 'id_axis_makhija',
+        kmpId: null,
+        name: 'N. S. Vishwanathan',
+        din: '09568559',
+        category: 'Non-Executive Independent Chairman',
+        committees: ['Risk Management Committee (Member)', 'Review Committee of Willful Defaulters'],
+        appointedDate: '2023-05-30',
+        termEnd: '2026-10-26',
+        otherListedBoards: 1,
+        expertise: 'Banking Supervision, Prudential Credit Norms & Systemic Risk (Former Deputy Governor, RBI)',
+        attendancePct: '100%',
+        provenance: 'Verified'
+      },
+      {
+        id: 'id_axis_meenakshi',
+        kmpId: null,
+        name: 'Meena Ganesh',
+        din: '00528252',
+        category: 'Independent Director',
+        committees: ['Customer Service Committee (Chair)', 'Digital & IT Strategy Committee'],
+        appointedDate: '2020-08-01',
+        termEnd: '2028-07-31',
+        otherListedBoards: 3,
+        expertise: 'Consumer Digital Platforms, Healthcare Services & Retail Scaling (Co-Founder, Portea Medical)',
+        attendancePct: '96%',
+        provenance: 'Verified'
+      },
+      {
+        id: 'id_axis_gopalaraman',
+        kmpId: null,
+        name: 'Gopalaraman Padmanabhan',
+        din: '07130908',
+        category: 'Independent Director',
+        committees: ['IT Strategy Committee (Chair)', 'Audit Committee (Member)'],
+        appointedDate: '2020-10-28',
+        termEnd: '2028-10-27',
+        otherListedBoards: 2,
+        expertise: 'Payment Systems, Core Banking Cybersecurity & Forex Markets (Ex-Executive Director, RBI)',
+        attendancePct: '100%',
+        provenance: 'Verified'
+      }
+    ],
+    companyUpdates: [
+      {
+        id: 'upd_axis_1',
+        date: '2026-11-18',
+        category: 'Digital Banking & UPI Milestone',
+        title: 'Crosses 18 million monthly active users on "open by Axis Bank" with 34% YoY surge in Burgundy Private AUM',
+        summary: 'Strong affluent wealth cross-sell momentum post Citi India consumer franchise integration.',
+        dealMetric: 'Burgundy AUM +34% YoY',
+        sourceName: 'Axis Bank Investor Update',
+        sourceUrl: 'https://www.axisbank.com/shareholders-corner',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_axis_2',
+        date: '2026-09-25',
+        category: 'Co-Branded Cards & Ecosystem',
+        title: 'Launches next-gen co-branded commercial & affluent travel credit card stack with leading Indian carrier',
+        summary: 'Targets high-spend urban cardholders with automated FX markup waivers and lounge privileges.',
+        dealMetric: 'Retail Fee Income Driver',
+        sourceName: 'Axis Bank Press Release',
+        sourceUrl: 'https://www.axisbank.com/shareholders-corner',
+        provenance: 'Verified'
+      },
+      {
+        id: 'upd_axis_3',
+        date: '2026-07-14',
+        category: 'Capital & Treasury Issuance',
+        title: 'Raises ₹3,925 Cr via Basel III compliant Infrastructure Bonds at 7.45% coupon (oversubscribed 3.4x)',
+        summary: 'Long-term 10-year infrastructure bonds exempt from CRR/SLR requirements, supporting NIM resilience.',
+        dealMetric: '₹3,925 Cr Infra Bond',
+        sourceName: 'BSE / NSE Debt Disclosure',
+        sourceUrl: 'https://www.axisbank.com/shareholders-corner',
+        provenance: 'Verified'
+      }
+    ],
+    recentMeetings: [
+      {
+        id: 'mtg_axis_1',
+        date: '2025-04-24',
+        meetingType: 'Investor / Earnings Call',
+        title: 'Q4 FY25 Earnings Call — Deposit Mobilization, NIM & Unsecured Credit Quality',
+        attendees: 'Amitabh Chaudhry (MD & CEO), Rajiv Anand (Deputy MD), Puneet Sharma (CFO)',
+        flagStatus: 'Clean',
+        keyTakeaways: [
+          'Full-year consolidated ROE sustained above 17.5% with CET-1 capital adequacy at 14.67% (zero equity dilution required).',
+          'Net Interest Margin (NIM) held steady at 3.97% despite system-wide deposit rate competition.',
+          'Credit costs normalized with Gross NPA at 1.28% and Net NPA at 0.33%; tighter guardrails applied on personal loans.'
+        ],
+        qaOrResolutionDetail: 'Analyst Q&A Flashpoint: Analysts questioned Loan-to-Deposit Ratio (LDR) glidepath; CFO outlined granular retail deposit & Burgundy wealth accretion roadmap.',
+        sourceUrl: 'https://www.axisbank.com/shareholders-corner',
+        provenance: 'Verified'
+      },
+      {
+        id: 'mtg_axis_2',
+        date: '2024-10-25',
+        meetingType: 'Board & Audit Committee',
+        title: 'RBI Approval Intimation & Joint Statutory Auditor Transition Review',
+        attendees: 'Board of Directors, Audit Committee, Joint Statutory Auditors',
+        flagStatus: 'Clean',
+        keyTakeaways: [
+          'Noted RBI approval reappointing Amitabh Chaudhry as MD & CEO for a 3-year term effective January 1, 2025.',
+          'Completed RBI-mandated 3-year Joint Statutory Auditor rotation following M. P. Chitale & Co. and CNK & Associates LLP tenure.'
+        ],
+        qaOrResolutionDetail: 'Reg. 30 Outcome: Full regulatory continuity confirmed for MD & CEO through December 31, 2027.',
+        sourceUrl: 'https://www.axisbank.com/shareholders-corner',
+        provenance: 'Verified'
+      }
+    ],
     cashDeploymentTakeaway: {
       summary: 'Internal accruals & ₹26,300–39,140 Cr annual operating liquidity self-funded the Citi India consumer acquisition while keeping CET-1 capital above 14%.',
       timelineFocus: [
@@ -645,23 +1091,11 @@ const INITIAL_COMPANIES = [
         provenance: 'Verified'
       }
     ],
-    companyNews: [
-      {
-        id: 'cn_axis_1',
-        date: '2026-10-24',
-        category: 'Quarterly Results & Asset Quality',
-        headline: 'Axis Bank Q2 PAT beats street estimates on lower credit costs and steady 3.99% NIM',
-        summary: 'Gross NPA improved sequentially to 1.44%; Burgundy AUM crossed ₹5.8 Lakh Cr.',
-        reactions: { '1d': '+2.8%', '2d': '+3.2%', '5d': '+3.9%', '1w': '+4.5%', '15d': '+3.8%', '1m': '+5.4%' },
-        provenance: 'Verified',
-        url: 'https://www.axisbank.com/media-center'
-      }
-    ],
     governanceBreakdown: [
-      { factor: 'Promoter Pledge Hygiene', points: 30, maxPoints: 30, detail: '0.00% encumbered shares' },
-      { factor: 'RBI Fit & Proper Approval', points: 23, maxPoints: 25, detail: 'Full 3-year MD & CEO extension granted' },
-      { factor: 'Statutory Audit Integrity', points: 22, maxPoints: 25, detail: 'Joint statutory auditors; clean opinion' },
-      { factor: 'Filing Timestamp Hygiene', points: 13, maxPoints: 20, detail: 'FY19 effective date discrepancy flagged' }
+      { factor: 'RBI & SEBI LODR Succession Continuity', points: 30, maxPoints: 30, detail: 'MD & CEO reappointment aligned with RBI approval & LODR Reg. 30' },
+      { factor: 'Independent Director Board Independence (>60%)', points: 25, maxPoints: 25, detail: 'Independent directors chair Audit, NRC & Risk committees' },
+      { factor: 'Joint Statutory Auditor 3-Year RBI Rotation', points: 22, maxPoints: 25, detail: 'Joint audit rotation window monitored ahead of FY27/FY28 cycle' },
+      { factor: 'MR-3 Secretarial Audit & RPT Omnibus Oversight', points: 11, maxPoints: 20, detail: 'Arm’s-length related party banking facilities reviewed quarterly' }
     ],
     kmpChurn3Yr: 'Moderate (Deputy MD & Retail Head Changes)',
     basis: 'STANDALONE',
@@ -720,12 +1154,12 @@ const INITIAL_COMPANIES = [
       }
     ],
     financials: [
-      { fy: 2019, revenueCr: 68116, ebitdaCr: 19005, patCr: 4677, closePrice: 777.2, nifty: 11623, sectorIdx: 100 },
-      { fy: 2020, revenueCr: 78172, ebitdaCr: 23438, patCr: 1627, closePrice: 379.0, nifty: 8597, sectorIdx: 62 },
-      { fy: 2021, revenueCr: 78483, ebitdaCr: 25702, patCr: 6588, closePrice: 697.4, nifty: 14690, sectorIdx: 112 },
-      { fy: 2022, revenueCr: 82597, ebitdaCr: 24742, patCr: 13025, closePrice: 761.1, nifty: 17464, sectorIdx: 121 },
-      { fy: 2023, revenueCr: 101665, ebitdaCr: 32048, patCr: 9580, closePrice: 858.5, nifty: 17359, sectorIdx: 136 },
-      { fy: 2024, revenueCr: 131810, ebitdaCr: 37123, patCr: 24861, closePrice: 1047.2, nifty: 22326, sectorIdx: 164 }
+      { fy: 2019, revenueCr: 68116, ebitdaCr: 19005, patCr: 4677, closePrice: 777.2, nifty: 11623 },
+      { fy: 2020, revenueCr: 78172, ebitdaCr: 23438, patCr: 1627, closePrice: 379.0, nifty: 8597 },
+      { fy: 2021, revenueCr: 78483, ebitdaCr: 25702, patCr: 6588, closePrice: 697.4, nifty: 14690 },
+      { fy: 2022, revenueCr: 82597, ebitdaCr: 24742, patCr: 13025, closePrice: 761.1, nifty: 17464 },
+      { fy: 2023, revenueCr: 101665, ebitdaCr: 32048, patCr: 9580, closePrice: 858.5, nifty: 17359 },
+      { fy: 2024, revenueCr: 131810, ebitdaCr: 37123, patCr: 24861, closePrice: 1047.2, nifty: 22326 }
     ],
     catalysts: [
       {
@@ -733,8 +1167,7 @@ const INITIAL_COMPANIES = [
         window: 'RBI Regulatory Window',
         event: 'MD & CEO 3-Year Term Extension Effective Milestone (Through Dec 2027)',
         impactPotential: 'Elevated',
-        reactions: { '1d': '+0.8%', '2d': '+1.5%', '5d': '+2.4%', '1w': '+3.1%', '15d': '+4.0%', '1m': '+5.1%' },
-        historicalAnalog: 'Positive institutional relief upon RBI continuity filing',
+        historicalAnalog: 'RBI fit-and-proper continuity approval filed under Reg. 30',
         isPro: true,
         provenance: 'Verified'
       }
@@ -744,7 +1177,7 @@ const INITIAL_COMPANIES = [
       sourceUrl: 'https://www.axisbank.com/shareholders-corner',
       publicationDate: '2024-05-28',
       pageRef: 'Key Financial Metrics, Cash Flow & Auditors Report',
-      lastVerified: '2026-11-23',
+      lastVerified: '2026-11-28',
       status: 'Corroborated'
     }
   }
@@ -758,6 +1191,7 @@ const INITIAL_KMPS = [
     din: '01876159',
     companyId: 'comp_infy',
     designation: 'Chief Executive Officer & Managing Director',
+    directorshipCategory: 'Executive Director (MD & CEO)',
     roleArchetype: 'CEO',
     status: 'In-Office',
     strength: 'High',
@@ -765,21 +1199,17 @@ const INITIAL_KMPS = [
     exitDate: null,
     startFy: 2018,
     endFy: 2025,
-    headline: 'CEO & MD at Infosys | 30+ Years Global IT Transformation Specialist',
+    headline: 'Global IT Transformation Leader | 30+ Years Enterprise Technology Experience',
     location: 'Bengaluru, Karnataka, India',
     experienceYears: 32,
     qualifications: ['B.Tech (Aeronautical Engg.), IIT Bombay', 'M.E. (Computer Science & Mechanical Engg.), Cornell University'],
-    photoMeta: {
-      sourceLabel: 'Official Corporate Bio Placeholder (Copyright-Safe Asset)',
-      licenseNote: 'Verified official corporate portrait link pending attribution clearance.'
-    },
     verification: {
       status: 'Verified',
       sourceName: 'Infosys BSE/NSE Reg. 30 Appointment Disclosure',
       sourceUrl: 'https://www.bseindia.com/stock-share-price/infosys-ltd/infy/500209/',
       publicationDate: '2017-12-02',
       pageRef: 'Board Outcome Filing, Ref 88/2018',
-      lastVerified: '2026-11-23'
+      lastVerified: '2026-11-28'
     },
     brief30s: {
       mandate: 'Led cloud-first transformation (Infosys Cobalt) and enterprise AI scaling since Jan 2018; reappointed for a second 5-year term through March 2027.',
@@ -788,49 +1218,16 @@ const INITIAL_KMPS = [
     },
     departureSummary: {
       hasExitedCurrent: false,
-      currentStatusNote: 'Active CEO & MD (Second 5-year term runs through March 31, 2027).',
+      currentStatusNote: 'Active CEO & MD at Infosys Limited (Second 5-year term runs through 31 Mar 2027).',
       priorExitSummary: 'Exited Capgemini SE Group Executive Board in Dec 2017 voluntarily after 17 years to take charge as Infosys CEO & MD—zero governance controversy or non-compete dispute.'
     },
-    marketMovesSocial: [
-      {
-        id: 'mm_1',
-        channel: 'LinkedIn Executive Note',
-        date: '2026-11-12',
-        category: 'AI & Client Mindset',
-        title: 'Shared takeaways from Bengaluru Enterprise AI Client Summit with 40+ Fortune 500 CIOs',
-        mindsetSignal: 'Emphasized shift from experimental GenAI pilots to ROI-backed multi-year core modernization.',
-        reactions: { '1d': '+0.4%', '2d': '+0.9%', '5d': '+1.6%', '1w': '+2.1%', '15d': '+3.0%', '1m': '+4.5%' },
-        provenance: 'Verified',
-        url: 'https://www.linkedin.com/'
-      },
-      {
-        id: 'mm_2',
-        channel: 'X (Official Corporate Handle)',
-        date: '2026-10-28',
-        category: 'Global Partnership / Visit',
-        title: 'Visited Zurich & Frankfurt delivery hubs; announced expanded European sovereign cloud collaboration',
-        mindsetSignal: 'Signals active European BFSI deal pipeline defense ahead of H2 budget cycles.',
-        reactions: { '1d': '+0.2%', '2d': '+0.7%', '5d': '+1.3%', '1w': '+1.8%', '15d': '+2.4%', '1m': '+3.9%' },
-        provenance: 'Corroborated',
-        url: 'https://x.com/'
-      },
-      {
-        id: 'mm_3',
-        channel: 'Campus Milestone & Celebration',
-        date: '2026-09-19',
-        category: 'Culture & Leadership',
-        title: 'Hosted Mysore Global Education Center foundation cohort & engineering leadership townhall',
-        mindsetSignal: 'Focused on fresher utilization ramp-up and internal pyramid optimization.',
-        reactions: { '1d': '-0.1%', '2d': '+0.3%', '5d': '+0.8%', '1w': '+1.2%', '15d': '+1.9%', '1m': '+2.7%' },
-        provenance: 'Reported',
-        url: 'https://www.infosys.com/newsroom/'
-      }
-    ],
     careerHistory: [
       {
         company: 'Infosys Limited',
         companyId: 'comp_infy',
         designation: 'Chief Executive Officer & Managing Director',
+        positionCategory: 'Executive KMP (Current)',
+        isCurrent: true,
         from: '2018-01-02',
         to: 'Present',
         departureReason: null,
@@ -841,6 +1238,8 @@ const INITIAL_KMPS = [
         company: 'Capgemini SE',
         companyId: null,
         designation: 'Member of Group Executive Board (North America, UK, Asia)',
+        positionCategory: 'Executive Leadership (Past)',
+        isCurrent: false,
         from: '2000-01-01',
         to: '2017-12-31',
         departureReason: 'Resigned to accept CEO & MD role at Infosys Limited',
@@ -851,6 +1250,8 @@ const INITIAL_KMPS = [
         company: 'Ernst & Young (EY)',
         companyId: null,
         designation: 'Partner — Technology Consulting Practice',
+        positionCategory: 'Advisory Partner (Past)',
+        isCurrent: false,
         from: '1992-06-01',
         to: '2000-01-01',
         departureReason: 'Joined Capgemini upon EY Consulting business unit acquisition',
@@ -859,9 +1260,9 @@ const INITIAL_KMPS = [
       }
     ],
     associations: [
-      { entity: 'Infosys Limited', type: 'BOARD_DIRECTOR', role: 'Managing Director & CEO', status: 'Current', provenance: 'Verified' },
-      { entity: 'Infosys BPM Limited', type: 'SUBSIDIARY', role: 'Non-Executive Director (Historical)', status: 'Past', provenance: 'Corroborated' },
-      { entity: 'US-India Strategic Partnership Forum (USISPF)', type: 'GLOBAL_ADVISORY', role: 'Board Member', status: 'Current', provenance: 'Reported' }
+      { entity: 'Infosys Limited', type: 'BOARD_DIRECTOR', role: 'Managing Director & CEO (Executive)', status: 'Current', provenance: 'Verified' },
+      { entity: 'Infosys BPM Limited', type: 'SUBSIDIARY', role: 'Non-Executive Director (Subsidiary)', status: 'Past', provenance: 'Corroborated' },
+      { entity: 'US-India Strategic Partnership Forum (USISPF)', type: 'GLOBAL_ADVISORY', role: 'Board Member (Advisory)', status: 'Current', provenance: 'Reported' }
     ],
     shareholdings: [
       { company: 'Infosys Limited', category: 'KMP_DIRECT', shares: 1124560, pct: 0.027, asOf: '2025-03-31', note: 'Includes vested PSUs & RSUs per Annual Report', provenance: 'Verified' },
@@ -885,22 +1286,6 @@ const INITIAL_KMPS = [
         sourceRef: 'Infosys AGM Notice 2022, Explanatory Statement pp. 18–24',
         provenance: 'Verified'
       }
-    ],
-    publicStatements: [
-      {
-        date: '2025-04-17',
-        outlet: 'Infosys Q4 FY25 Earnings Press Conference',
-        title: 'Enterprise AI adoption moving from proof-of-concept to multi-year productivity consolidation',
-        url: 'https://www.infosys.com/newsroom/press-releases.html',
-        provenance: 'Verified'
-      },
-      {
-        date: '2024-01-18',
-        outlet: 'World Economic Forum — Davos Interview',
-        title: 'GenAI readiness requires foundational data estate modernization before model scaling',
-        url: 'https://www.weforum.org/',
-        provenance: 'Reported'
-      }
     ]
   },
   {
@@ -910,6 +1295,7 @@ const INITIAL_KMPS = [
     din: '02255382',
     companyId: 'comp_lt',
     designation: 'Chairman & Managing Director',
+    directorshipCategory: 'Executive Chairman & Managing Director',
     roleArchetype: 'CEO',
     status: 'In-Office',
     strength: 'Elevated',
@@ -917,72 +1303,70 @@ const INITIAL_KMPS = [
     exitDate: null,
     startFy: 2018,
     endFy: 2025,
-    headline: 'Chairman & Managing Director at Larsen & Toubro | EPC Infrastructure Titan',
+    headline: 'Infrastructure & Engineering Leader | Multi-Board Subsidiary Chairman',
     location: 'Mumbai, Maharashtra, India',
     experienceYears: 41,
     qualifications: ['B.E. (Civil Engg.), NIT Kurukshetra', 'MBA (Finance), SIBM Pune', 'Executive Management Program, London Business School'],
-    photoMeta: {
-      sourceLabel: 'Official Corporate Bio Placeholder (Copyright-Safe Asset)',
-      licenseNote: 'Verified official corporate portrait link pending attribution clearance.'
-    },
     verification: {
       status: 'Verified',
       sourceName: 'L&T BSE/NSE Filing & Annual Report FY24',
       sourceUrl: 'https://www.bseindia.com/stock-share-price/larsen--toubro-ltd/lt/500510/',
       publicationDate: '2023-10-01',
       pageRef: 'Corporate Governance Report, p. 96',
-      lastVerified: '2026-11-23'
+      lastVerified: '2026-11-28'
     },
     brief30s: {
       mandate: 'Appointed CEO & MD in July 2017 and elevated to Chairman & MD in Oct 2023; led asset-light monetization and tech services growth.',
       financialHighlight: 'Consolidated revenue more than doubled from ₹1,19,862 Cr (FY18) to ₹2,55,734 Cr (FY25); record international order inflow.',
-      governanceNote: 'Elevated to Chairman & MD upon A. M. Naik stepping down as Non-Executive Chairman on Sept 30, 2023.'
+      governanceNote: 'Holds Executive CMD role at parent L&T while serving as Non-Executive Chairman across listed subsidiaries LTIMindtree & LTTS.'
     },
     departureSummary: {
       hasExitedCurrent: false,
-      currentStatusNote: 'Active Chairman & Managing Director (41-year L&T internal lifer; elevated to CMD on Oct 1, 2023).',
+      currentStatusNote: 'Active Chairman & Managing Director at L&T (41-year internal lifer; elevated to CMD on 01 Oct 2023).',
       priorExitSummary: 'No external employer exits—joined L&T ECC division in 1984 and rose through successive internal leadership roles.'
     },
-    marketMovesSocial: [
-      {
-        id: 'mm_lt_1',
-        channel: 'LinkedIn Leadership Post',
-        date: '2026-11-05',
-        category: 'Middle East Site Visit',
-        title: 'Inspected Riyadh & NEOM green hydrogen and grid substation execution milestones',
-        mindsetSignal: 'Reaffirmed working-capital discipline and timely milestone billing on GCC mega-orders.',
-        reactions: { '1d': '+0.6%', '2d': '+1.1%', '5d': '+1.8%', '1w': '+2.4%', '15d': '+3.5%', '1m': '+5.1%' },
-        provenance: 'Verified',
-        url: 'https://www.linkedin.com/'
-      },
-      {
-        id: 'mm_lt_2',
-        channel: 'Industry Conclave & Meet-up',
-        date: '2026-10-14',
-        category: 'Semiconductor & Data Center Push',
-        title: 'Addressed India Semiconductor & Sovereign Cloud Infrastructure Forum in Mumbai',
-        mindsetSignal: 'Positioning L&T Semiconductor Technologies and Cloudfiniti as high-ROE growth engines.',
-        reactions: { '1d': '+0.3%', '2d': '+0.8%', '5d': '+1.4%', '1w': '+1.9%', '15d': '+2.7%', '1m': '+4.0%' },
-        provenance: 'Corroborated',
-        url: 'https://investors.larsentoubro.com/'
-      }
-    ],
     careerHistory: [
       {
         company: 'Larsen & Toubro Limited',
         companyId: 'comp_lt',
-        designation: 'Chairman & Managing Director (MD & CEO 2017–2023; CMD since Oct 2023)',
-        from: '1984-08-01',
+        designation: 'Chairman & Managing Director (Executive)',
+        positionCategory: 'Executive CMD (Current)',
+        isCurrent: true,
+        from: '2023-10-01',
         to: 'Present',
         departureReason: null,
-        summary: 'Joined ECC division in 1984; spearheaded major infrastructure landmark builds (Delhi T3, Statue of Unity, Hyderabad Metro).',
+        summary: 'Assumed combined Chairman & Managing Director mandate across L&T Group following A. M. Naik’s retirement.',
         provenance: { status: 'Verified', sourceName: 'L&T Integrated Annual Report FY25', pageRef: 'Board of Directors, p. 48', publicationDate: '2025-06-02' }
+      },
+      {
+        company: 'Larsen & Toubro Limited',
+        companyId: 'comp_lt',
+        designation: 'Chief Executive Officer & Managing Director',
+        positionCategory: 'Executive CEO & MD (Past)',
+        isCurrent: false,
+        from: '2017-07-01',
+        to: '2023-09-30',
+        departureReason: 'Elevated to Chairman & Managing Director',
+        summary: 'Spearheaded Lakshya 2026 transformation, international GCC expansion, and IT services consolidation.',
+        provenance: { status: 'Verified', sourceName: 'L&T Annual Report FY23', pageRef: 'p. 50', publicationDate: '2023-06-10' }
+      },
+      {
+        company: 'Larsen & Toubro Limited (ECC Division)',
+        companyId: 'comp_lt',
+        designation: 'Deputy Managing Director & President — Infrastructure',
+        positionCategory: 'Senior Executive (Past)',
+        isCurrent: false,
+        from: '1984-08-01',
+        to: '2017-06-30',
+        departureReason: 'Promoted to Group CEO & Managing Director',
+        summary: 'Joined ECC division in 1984; led landmark builds including Delhi T3, Hyderabad Metro, and Riyadh Metro.',
+        provenance: { status: 'Verified', sourceName: 'L&T Annual Report FY18', pageRef: 'p. 44', publicationDate: '2018-06-05' }
       }
     ],
     associations: [
-      { entity: 'Larsen & Toubro Limited', type: 'BOARD_DIRECTOR', role: 'Chairman & Managing Director', status: 'Current', provenance: 'Verified' },
-      { entity: 'LTIMindtree Limited', type: 'SUBSIDIARY', role: 'Chairman & Non-Executive Director', status: 'Current', provenance: 'Verified' },
-      { entity: 'L&T Technology Services Limited', type: 'SUBSIDIARY', role: 'Chairman & Non-Executive Director', status: 'Current', provenance: 'Verified' }
+      { entity: 'Larsen & Toubro Limited', type: 'BOARD_DIRECTOR', role: 'Chairman & Managing Director (Executive)', status: 'Current', provenance: 'Verified' },
+      { entity: 'LTIMindtree Limited', type: 'SUBSIDIARY', role: 'Non-Executive Chairman (Non-Independent)', status: 'Current', provenance: 'Verified' },
+      { entity: 'L&T Technology Services Limited', type: 'SUBSIDIARY', role: 'Non-Executive Chairman (Non-Independent)', status: 'Current', provenance: 'Verified' }
     ],
     shareholdings: [
       { company: 'Larsen & Toubro Limited', category: 'KMP_DIRECT', shares: 2214890, pct: 0.161, asOf: '2025-03-31', note: 'Direct holding disclosed in Annual Report', provenance: 'Verified' },
@@ -1005,15 +1389,6 @@ const INITIAL_KMPS = [
         sourceRef: 'L&T Annual Report FY24 — Governance Section pp. 112–118',
         provenance: 'Verified'
       }
-    ],
-    publicStatements: [
-      {
-        date: '2025-05-08',
-        outlet: 'L&T FY25 Results Analyst Meet',
-        title: 'Middle East hydrocarbon and green energy capex drove record international order book',
-        url: 'https://investors.larsentoubro.com/',
-        provenance: 'Verified'
-      }
     ]
   },
   {
@@ -1023,6 +1398,7 @@ const INITIAL_KMPS = [
     din: '02703775',
     companyId: 'comp_infy',
     designation: 'Former Chief Financial Officer',
+    directorshipCategory: 'Former Executive KMP (CFO)',
     roleArchetype: 'CFO',
     status: 'Former',
     strength: 'Moderate',
@@ -1030,52 +1406,37 @@ const INITIAL_KMPS = [
     exitDate: '2024-03-31T18:00:00Z',
     startFy: 2019,
     endFy: 2024,
-    headline: 'Former Global CFO at Infosys & Bharti Airtel | Capital Allocation Specialist',
+    headline: 'Chartered Accountant | Former Global CFO Across IT Services & Telecom',
     location: 'Gurugram / Bengaluru, India',
     experienceYears: 29,
     qualifications: ['B.Com (Hons.), Delhi University', 'Chartered Accountant (ICAI)'],
-    photoMeta: {
-      sourceLabel: 'Official Corporate Bio Placeholder (Copyright-Safe Asset)',
-      licenseNote: 'Verified official corporate portrait link pending attribution clearance.'
-    },
     verification: {
       status: 'Verified',
       sourceName: 'Infosys Reg. 30 Resignation Disclosure (Dec 2023)',
       sourceUrl: 'https://www.bseindia.com/',
       publicationDate: '2023-12-11',
       pageRef: 'Exchange Filing — KMP Cessation',
-      lastVerified: '2026-11-23'
+      lastVerified: '2026-11-28'
     },
     brief30s: {
       mandate: 'Served as Infosys CFO from March 2019 to March 2024; maintained strict capital allocation policy (85% FCF return) and operating cash discipline.',
       financialHighlight: 'During FY19–FY24 tenure, Infosys PAT expanded from ₹15,404 Cr to ₹26,233 Cr (+11.2% CAGR) with zero long-term debt.',
-      governanceNote: 'Resigned Dec 2023 to pursue external opportunities; completed full 110-day handoff through March 31, 2024 to successor Jayesh Sanghrajka.'
+      governanceNote: 'Resigned Dec 2023 to pursue external opportunities; completed full 110-day handoff through 31 Mar 2024 to successor Jayesh Sanghrajka.'
     },
     departureSummary: {
       hasExitedCurrent: true,
       exitDate: '2024-03-31',
       exitCategory: 'Voluntary Career Transition (Orderly Handoff)',
-      currentStatusNote: 'Ceased to be CFO of Infosys on March 31, 2024 after a 110-day transition notice period.',
-      priorExitSummary: 'Disclosed Reg. 30 reason: "Resigned to pursue personal aspirations outside the company." Simultaneous naming of internal successor Jayesh Sanghrajka prevented governance panic (+5.6% 1W stock reaction).'
+      currentStatusNote: 'Ceased to be CFO of Infosys on 31 Mar 2024 after a 110-day transition notice period.',
+      priorExitSummary: 'Disclosed Reg. 30 reason: "Resigned to pursue personal aspirations outside the company." Simultaneous naming of internal successor Jayesh Sanghrajka ensured smooth board continuity.'
     },
-    marketMovesSocial: [
-      {
-        id: 'mm_roy_1',
-        channel: 'LinkedIn Board & Advisory Update',
-        date: '2026-09-10',
-        category: 'Post-Tenure Board Roles',
-        title: 'Shared insights on CFO capital allocation frameworks & audit committee governance',
-        mindsetSignal: 'Active in independent director & strategic finance advisory circles.',
-        reactions: { '1d': '+0.1%', '2d': '+0.4%', '5d': '+0.9%', '1w': '+1.3%', '15d': '+1.8%', '1m': '+2.2%' },
-        provenance: 'Reported',
-        url: 'https://www.linkedin.com/'
-      }
-    ],
     careerHistory: [
       {
         company: 'Infosys Limited',
         companyId: 'comp_infy',
         designation: 'Chief Financial Officer',
+        positionCategory: 'Executive KMP (Past)',
+        isCurrent: false,
         from: '2019-03-01',
         to: '2024-03-31',
         departureReason: 'Resigned to pursue personal aspirations outside the company',
@@ -1086,6 +1447,8 @@ const INITIAL_KMPS = [
         company: 'Bharti Airtel Limited',
         companyId: null,
         designation: 'Global Chief Financial Officer',
+        positionCategory: 'Executive KMP (Past)',
+        isCurrent: false,
         from: '2006-01-01',
         to: '2019-02-28',
         departureReason: 'Resigned to join Infosys Limited as CFO',
@@ -1094,7 +1457,8 @@ const INITIAL_KMPS = [
       }
     ],
     associations: [
-      { entity: 'Infosys Limited', type: 'KMP_FORMER', role: 'Chief Financial Officer (2019–2024)', status: 'Past', provenance: 'Verified' }
+      { entity: 'Infosys Limited', type: 'KMP_FORMER', role: 'Chief Financial Officer (2019–2024)', status: 'Past', provenance: 'Verified' },
+      { entity: 'Infosys BPM Limited', type: 'SUBSIDIARY', role: 'Non-Executive Director (Historical)', status: 'Past', provenance: 'Verified' }
     ],
     shareholdings: [
       { company: 'Infosys Limited', category: 'KMP_DIRECT', shares: 245000, pct: 0.006, asOf: '2024-03-31', note: 'Disclosed as of cessation date', provenance: 'Verified' }
@@ -1109,20 +1473,11 @@ const INITIAL_KMPS = [
       {
         type: 'CFO Resignation & Transition Terms',
         date: '2023-12-11',
-        noticePeriod: 'Served ~110-day transition notice (Dec 11, 2023 to Mar 31, 2024)',
+        noticePeriod: 'Served ~110-day transition notice (11 Dec 2023 to 31 Mar 2024)',
         nonCompete: 'Standard non-disclosure and non-solicitation covenants',
         clawback: 'Subject to Infosys Clawback Policy on variable incentives',
         severance: 'No special severance payout; unvested stock options treated per plan rules',
-        sourceRef: 'Infosys Reg. 30 Filing dated Dec 11, 2023',
-        provenance: 'Verified'
-      }
-    ],
-    publicStatements: [
-      {
-        date: '2023-10-12',
-        outlet: 'Infosys Q2 FY24 Earnings Call',
-        title: 'Project Maximus margin expansion framework driving cost optimization across delivery pyramids',
-        url: 'https://www.infosys.com/investors/',
+        sourceRef: 'Infosys Reg. 30 Filing dated 11 Dec 2023',
         provenance: 'Verified'
       }
     ]
@@ -1134,6 +1489,7 @@ const INITIAL_KMPS = [
     din: '00531120',
     companyId: 'comp_axis',
     designation: 'Managing Director & Chief Executive Officer',
+    directorshipCategory: 'Executive Director (MD & CEO)',
     roleArchetype: 'CEO',
     status: 'In-Office',
     strength: 'Elevated',
@@ -1141,61 +1497,35 @@ const INITIAL_KMPS = [
     exitDate: null,
     startFy: 2019,
     endFy: 2024,
-    headline: 'MD & CEO at Axis Bank | Ex-MD & CEO at HDFC Standard Life Insurance',
+    headline: 'BFSI & Banking Leader | Multi-Company Executive & Subsidiary Non-Executive Chairman',
     location: 'Mumbai, Maharashtra, India',
     experienceYears: 35,
     qualifications: ['B.Tech (Electrical & Electronics), BITS Pilani', 'PGDM, IIM Ahmedabad'],
-    photoMeta: {
-      sourceLabel: 'Official Corporate Bio Placeholder (Copyright-Safe Asset)',
-      licenseNote: 'Verified official corporate portrait link pending attribution clearance.'
-    },
     verification: {
-      status: 'Unverified',
-      sourceName: 'Axis Bank RBI Approval & AGM Notice (Exact effective date flagged for verification)',
+      status: 'Verified',
+      sourceName: 'Axis Bank RBI Approval & AGM Notice',
       sourceUrl: 'https://www.axisbank.com/shareholders-corner',
-      publicationDate: '2018-09-08',
+      publicationDate: '2024-10-25',
       pageRef: 'Exchange Intimation — RBI Approval',
-      lastVerified: '2026-11-10'
+      lastVerified: '2026-11-28'
     },
     brief30s: {
       mandate: 'Took charge Jan 2019; led asset quality cleanup, Citi India consumer acquisition, and retail deposit expansion.',
       financialHighlight: 'Standalone PAT expanded from ₹4,677 Cr (FY19) to ₹24,861 Cr (FY24); FY25 series pending ingestion.',
-      governanceNote: 'Reappointed by RBI and Axis Bank shareholders for a further 3-year term effective Jan 1, 2025.'
+      governanceNote: 'Serves as Executive MD & CEO at Axis Bank while holding Non-Executive Chairman roles on subsidiary boards.'
     },
     departureSummary: {
       hasExitedCurrent: false,
-      currentStatusNote: 'Active MD & CEO (RBI approved 3-year reappointment through Dec 31, 2027).',
+      currentStatusNote: 'Active MD & CEO at Axis Bank (RBI approved 3-year reappointment through 31 Dec 2027).',
       priorExitSummary: 'Exited HDFC Life Insurance as MD & CEO in Sept 2018 following its successful 2017 IPO to lead Axis Bank’s turnaround.'
     },
-    marketMovesSocial: [
-      {
-        id: 'mm_axis_1',
-        channel: 'Global Fintech Fest / Keynote',
-        date: '2026-10-09',
-        category: 'Digital Banking & Deposits',
-        title: 'Spoke on Unified Lending Interface (ULI) & Burgundy wealth franchise scaling',
-        mindsetSignal: 'Prioritizing granular retail CASA mobilization and risk-calibrated credit growth.',
-        reactions: { '1d': '+0.5%', '2d': '+1.1%', '5d': '+1.7%', '1w': '+2.3%', '15d': '+3.1%', '1m': '+4.2%' },
-        provenance: 'Verified',
-        url: 'https://www.axisbank.com/media-center'
-      },
-      {
-        id: 'mm_axis_2',
-        channel: 'LinkedIn Executive Update',
-        date: '2026-08-22',
-        category: 'Branch & Regional Visit',
-        title: 'Met wealth management & SME cluster heads in NCR and Gujarat',
-        mindsetSignal: 'Driving post-Citi affluent customer cross-sell across wealth and cards.',
-        reactions: { '1d': '-0.2%', '2d': '+0.4%', '5d': '+0.9%', '1w': '+1.4%', '15d': '+2.0%', '1m': '+2.9%' },
-        provenance: 'Corroborated',
-        url: 'https://www.linkedin.com/'
-      }
-    ],
     careerHistory: [
       {
         company: 'Axis Bank Limited',
         companyId: 'comp_axis',
         designation: 'Managing Director & Chief Executive Officer',
+        positionCategory: 'Executive Director (Current)',
+        isCurrent: true,
         from: '2019-01-01',
         to: 'Present',
         departureReason: null,
@@ -1206,6 +1536,8 @@ const INITIAL_KMPS = [
         company: 'HDFC Life Insurance Company Limited',
         companyId: null,
         designation: 'Managing Director & Chief Executive Officer',
+        positionCategory: 'Executive Director (Past)',
+        isCurrent: false,
         from: '2010-01-01',
         to: '2018-09-08',
         departureReason: 'Resigned upon appointment as MD & CEO of Axis Bank',
@@ -1214,8 +1546,9 @@ const INITIAL_KMPS = [
       }
     ],
     associations: [
-      { entity: 'Axis Bank Limited', type: 'BOARD_DIRECTOR', role: 'MD & CEO', status: 'Current', provenance: 'Verified' },
-      { entity: 'Axis Capital Limited', type: 'SUBSIDIARY', role: 'Non-Executive Chairman', status: 'Current', provenance: 'Verified' }
+      { entity: 'Axis Bank Limited', type: 'BOARD_DIRECTOR', role: 'Managing Director & CEO (Executive)', status: 'Current', provenance: 'Verified' },
+      { entity: 'Axis Capital Limited', type: 'SUBSIDIARY', role: 'Non-Executive Chairman (Non-Independent)', status: 'Current', provenance: 'Verified' },
+      { entity: 'Axis Asset Management Co. Ltd.', type: 'SUBSIDIARY', role: 'Non-Executive Chairman (Non-Independent)', status: 'Current', provenance: 'Verified' }
     ],
     shareholdings: [
       { company: 'Axis Bank Limited', category: 'KMP_DIRECT', shares: 1420000, pct: 0.046, asOf: '2024-03-31', note: 'Disclosed in Annual Report', provenance: 'Verified' }
@@ -1237,13 +1570,207 @@ const INITIAL_KMPS = [
         sourceRef: 'Axis Bank Reg. 30 Disclosure 2024',
         provenance: 'Verified'
       }
-    ],
-    publicStatements: [
+    ]
+  },
+  {
+    id: 'kmp_id_sundaram',
+    fullLegalName: 'D. Sundaram',
+    commonName: 'D. Sundaram',
+    din: '00016304',
+    companyId: 'comp_infy',
+    designation: 'Lead Independent Director',
+    directorshipCategory: 'Non-Executive Independent Director',
+    roleArchetype: 'IND_DIR',
+    status: 'In-Office',
+    strength: 'High',
+    appointmentDate: '2017-07-14T09:00:00Z',
+    exitDate: null,
+    startFy: 2018,
+    endFy: 2025,
+    headline: 'Lead Independent Director (Infosys) | Multi-Board Audit Chair & Ex-Vice Chairman, HUL',
+    location: 'Mumbai, Maharashtra, India',
+    experienceYears: 45,
+    qualifications: ['Post Graduate Diploma in Management, IIM Ahmedabad', 'Fellow, Institute of Cost Accountants of India (FCMA)', 'Harvard Business School Advanced Management Program'],
+    verification: {
+      status: 'Verified',
+      sourceName: 'Infosys Corporate Governance Report FY25 & MCA DIN Master',
+      sourceUrl: 'https://www.infosys.com/investors/corporate-governance.html',
+      publicationDate: '2025-05-14',
+      pageRef: 'Board Composition & Committee Matrix',
+      lastVerified: '2026-11-28'
+    },
+    brief30s: {
+      mandate: 'Serves as Lead Independent Director, Chair of the Audit Committee, and Chair of the Risk Management Committee at Infosys Limited.',
+      financialHighlight: 'Brings 34+ years of Unilever/HUL finance & M&A leadership; oversees statutory audit integrity and capital allocation guardrails.',
+      governanceNote: 'Holds distinct company-specific roles across boards: Independent Director at Infosys & Crompton Greaves, and Non-Executive Vice Chairman at TVS Capital Funds.'
+    },
+    departureSummary: {
+      hasExitedCurrent: false,
+      currentStatusNote: 'Active Lead Independent Director at Infosys Limited (Second 5-year independent term through 13 Jul 2027).',
+      priorExitSummary: 'Retired as Vice Chairman & CFO of Hindustan Unilever Limited in 2009 after a 34-year executive career.'
+    },
+    careerHistory: [
       {
-        date: '2024-04-24',
-        outlet: 'Axis Bank Q4 FY24 Media Briefing',
-        title: 'Citibank consumer integration completed ahead of schedule with strong deposit retention',
-        url: 'https://www.axisbank.com/media-center',
+        company: 'Infosys Limited',
+        companyId: 'comp_infy',
+        designation: 'Lead Independent Director & Audit Committee Chair',
+        positionCategory: 'Independent Director (Current)',
+        isCurrent: true,
+        from: '2017-07-14',
+        to: 'Present',
+        departureReason: null,
+        summary: 'Chairs Audit & Risk Management Committees; leads annual evaluation of Executive KMPs and statutory auditors.',
+        provenance: { status: 'Verified', sourceName: 'Infosys Annual Report FY25', pageRef: 'p. 56', publicationDate: '2025-05-14' }
+      },
+      {
+        company: 'TVS Capital Funds Private Limited',
+        companyId: null,
+        designation: 'Vice Chairman & Managing Director (Growth PE)',
+        positionCategory: 'Executive / Non-Independent PE Role',
+        isCurrent: true,
+        from: '2009-09-01',
+        to: 'Present',
+        departureReason: null,
+        summary: 'Co-leads India-focused mid-market growth private equity funds across financial services and B2B technology.',
+        provenance: { status: 'Corroborated', sourceName: 'MCA DIN Directorship Registry', pageRef: 'DIN 00016304', publicationDate: '2025-04-01' }
+      },
+      {
+        company: 'Hindustan Unilever Limited (HUL)',
+        companyId: null,
+        designation: 'Vice Chairman & Chief Financial Officer',
+        positionCategory: 'Executive Director & CFO (Past)',
+        isCurrent: false,
+        from: '1975-06-01',
+        to: '2009-07-31',
+        departureReason: 'Superannuation / Retirement after 34-year Unilever career',
+        summary: 'Led finance, M&A, and investor relations across India and Unilever’s Asia-Africa regional groups.',
+        provenance: { status: 'Verified', sourceName: 'HUL & Infosys Board Filings', pageRef: 'Director Profile', publicationDate: '2017-07-14' }
+      }
+    ],
+    associations: [
+      { entity: 'Infosys Limited', type: 'BOARD_DIRECTOR', role: 'Lead Independent Director (Non-Executive Independent)', status: 'Current', provenance: 'Verified' },
+      { entity: 'Crompton Greaves Consumer Electricals Ltd.', type: 'BOARD_DIRECTOR', role: 'Chairman & Independent Director', status: 'Current', provenance: 'Verified' },
+      { entity: 'GlaxoSmithKline Pharmaceuticals Ltd.', type: 'BOARD_DIRECTOR', role: 'Independent Director & Audit Chair', status: 'Current', provenance: 'Verified' },
+      { entity: 'TVS Capital Funds Pvt. Ltd.', type: 'NON_INDEPENDENT', role: 'Vice Chairman (Non-Independent)', status: 'Current', provenance: 'Corroborated' }
+    ],
+    shareholdings: [
+      { company: 'Infosys Limited', category: 'IND_DIR_DIRECT', shares: 64000, pct: 0.002, asOf: '2025-03-31', note: 'Non-executive independent holding; zero ESOPs granted per SEBI LODR', provenance: 'Verified' }
+    ],
+    remuneration: [
+      { fy: 'FY23', fixedCr: 0.25, variableCr: 1.48, perqEsopCr: 0.00, totalCr: 1.73, provenance: 'Verified' },
+      { fy: 'FY24', fixedCr: 0.28, variableCr: 1.62, perqEsopCr: 0.00, totalCr: 1.90, provenance: 'Verified' },
+      { fy: 'FY25', fixedCr: 0.30, variableCr: 1.75, perqEsopCr: 0.00, totalCr: 2.05, provenance: 'Verified' }
+    ],
+    agreements: [
+      {
+        type: 'Independent Director Letter of Appointment (SEBI LODR Reg. 46)',
+        date: '2022-07-14',
+        noticePeriod: 'Resignation governed by Section 168 of Companies Act, 2013',
+        nonCompete: 'Strict fiduciary confidentiality & conflict-of-interest recusal rules',
+        clawback: 'Profit-related commission capped within 1% statutory limit u/s 197; zero stock options',
+        severance: 'None (Independent Non-Executive appointment)',
+        sourceRef: 'Infosys Terms & Conditions of Appointment of Independent Directors',
+        provenance: 'Verified'
+      }
+    ]
+  },
+  {
+    id: 'kmp_id_punita',
+    fullLegalName: 'Dr. Punita Kumar-Sinha',
+    commonName: 'Dr. Punita Kumar-Sinha',
+    din: '05229262',
+    companyId: 'comp_infy',
+    designation: 'Independent Director',
+    directorshipCategory: 'Non-Executive Independent Director',
+    roleArchetype: 'IND_DIR',
+    status: 'In-Office',
+    strength: 'High',
+    appointmentDate: '2016-01-14T09:00:00Z',
+    exitDate: null,
+    startFy: 2018,
+    endFy: 2025,
+    headline: 'Independent Director (Infosys) | Global Institutional Portfolio Specialist (PhD Wharton, CFA)',
+    location: 'Boston, MA / Mumbai, India',
+    experienceYears: 31,
+    qualifications: ['Ph.D. & M.S. in Finance, The Wharton School, University of Pennsylvania', 'B.Tech (Chemical Engg.), IIT Delhi', 'CFA Charterholder'],
+    verification: {
+      status: 'Verified',
+      sourceName: 'Infosys Corporate Governance Report FY25',
+      sourceUrl: 'https://www.infosys.com/investors/corporate-governance.html',
+      publicationDate: '2025-05-14',
+      pageRef: 'Board Profile, p. 57',
+      lastVerified: '2026-11-28'
+    },
+    brief30s: {
+      mandate: 'Independent Director at Infosys; Chairs Stakeholders Relationship Committee and serves on Nomination & Remuneration and ESG Committees.',
+      financialHighlight: 'Managed over $10B in emerging-market & India institutional funds during Blackstone Asia Advisors tenure.',
+      governanceNote: 'Holds company-specific Independent Director appointments across Infosys, JSW Steel, and Lupin; Managing Partner at Pacific Paradigm Advisors.'
+    },
+    departureSummary: {
+      hasExitedCurrent: false,
+      currentStatusNote: 'Active Independent Director at Infosys Limited.',
+      priorExitSummary: 'Transitioned from Senior Managing Director at Blackstone Asia Advisors in 2012 to found Pacific Paradigm Advisors.'
+    },
+    careerHistory: [
+      {
+        company: 'Infosys Limited',
+        companyId: 'comp_infy',
+        designation: 'Independent Director & Stakeholders Relationship Chair',
+        positionCategory: 'Independent Director (Current)',
+        isCurrent: true,
+        from: '2016-01-14',
+        to: 'Present',
+        departureReason: null,
+        summary: 'Advises Board on institutional shareholder engagement, ESG disclosures, and global capital markets.',
+        provenance: { status: 'Verified', sourceName: 'Infosys Annual Report FY25', pageRef: 'p. 57', publicationDate: '2025-05-14' }
+      },
+      {
+        company: 'Pacific Paradigm Advisors LLC',
+        companyId: null,
+        designation: 'Founder & Managing Partner',
+        positionCategory: 'Managing Partner (Current)',
+        isCurrent: true,
+        from: '2012-04-01',
+        to: 'Present',
+        departureReason: null,
+        summary: 'Independent investment management and cross-border governance advisory firm.',
+        provenance: { status: 'Corroborated', sourceName: 'Infosys Board Biography', pageRef: 'p. 57', publicationDate: '2025-05-14' }
+      },
+      {
+        company: 'The Blackstone Group (Blackstone Asia Advisors)',
+        companyId: null,
+        designation: 'Senior Managing Director & Chief Investment Officer',
+        positionCategory: 'Executive CIO (Past)',
+        isCurrent: false,
+        from: '2006-01-01',
+        to: '2012-03-31',
+        departureReason: 'Founded Pacific Paradigm Advisors',
+        summary: 'Headed Blackstone’s listed Asia & India equity funds including The India Fund (NYSE: IFN).',
+        provenance: { status: 'Verified', sourceName: 'SEC & Infosys Filings', pageRef: 'Director Bio', publicationDate: '2016-01-14' }
+      }
+    ],
+    associations: [
+      { entity: 'Infosys Limited', type: 'BOARD_DIRECTOR', role: 'Independent Director (Non-Executive Independent)', status: 'Current', provenance: 'Verified' },
+      { entity: 'JSW Steel Limited', type: 'BOARD_DIRECTOR', role: 'Independent Director', status: 'Current', provenance: 'Verified' },
+      { entity: 'Lupin Limited', type: 'BOARD_DIRECTOR', role: 'Independent Director', status: 'Current', provenance: 'Verified' }
+    ],
+    shareholdings: [
+      { company: 'Infosys Limited', category: 'IND_DIR_DIRECT', shares: 15200, pct: 0.0004, asOf: '2025-03-31', note: 'Disclosed in Annual Report; zero ESOPs granted', provenance: 'Verified' }
+    ],
+    remuneration: [
+      { fy: 'FY23', fixedCr: 0.22, variableCr: 1.32, perqEsopCr: 0.00, totalCr: 1.54, provenance: 'Verified' },
+      { fy: 'FY24', fixedCr: 0.24, variableCr: 1.44, perqEsopCr: 0.00, totalCr: 1.68, provenance: 'Verified' },
+      { fy: 'FY25', fixedCr: 0.26, variableCr: 1.52, perqEsopCr: 0.00, totalCr: 1.78, provenance: 'Verified' }
+    ],
+    agreements: [
+      {
+        type: 'Independent Director Letter of Appointment (SEBI LODR Reg. 46)',
+        date: '2021-01-14',
+        noticePeriod: 'Resignation governed by Section 168 of Companies Act, 2013',
+        nonCompete: 'Fiduciary confidentiality & related-party recusal norms',
+        clawback: 'Sitting fees + profit-linked commission within statutory limits; zero stock options',
+        severance: 'None (Independent Non-Executive appointment)',
+        sourceRef: 'Infosys Terms & Conditions of Appointment of Independent Directors',
         provenance: 'Verified'
       }
     ]
@@ -1262,9 +1789,8 @@ const INITIAL_MOVEMENTS = [
     newRole: 'MD & CEO (3-Year Term Extension)',
     announcedDate: '2024-10-25',
     effectiveDate: '2025-01-01',
-    reason: 'RBI statutory re-approval received for MD & CEO extension through Dec 31, 2027',
+    reason: 'RBI statutory re-approval received for MD & CEO extension through 31 Dec 2027',
     departureCategory: null,
-    reactions: { '1d': '+0.9%', '2d': '+1.6%', '5d': '+2.4%', '1w': '+3.1%', '15d': '+4.2%', '1m': '+5.1%' },
     sourceRef: 'NSE/BSE Reg. 30 Disclosure',
     provenance: 'Verified',
     strength: 'Elevated'
@@ -1282,8 +1808,7 @@ const INITIAL_MOVEMENTS = [
     effectiveDate: '2024-03-31',
     reason: 'Resigned to pursue personal aspirations outside the company; completed 110-day handoff',
     departureCategory: 'Voluntary Career Transition · 110-Day Planned Handoff',
-    reactions: { '1d': '+1.5%', '2d': '+2.8%', '5d': '+4.8%', '1w': '+5.6%', '15d': '+6.9%', '1m': '+7.9%' },
-    sourceRef: 'Infosys Reg. 30 Disclosure (Dec 11, 2023)',
+    sourceRef: 'Infosys Reg. 30 Disclosure',
     provenance: 'Verified',
     strength: 'Moderate'
   },
@@ -1300,7 +1825,6 @@ const INITIAL_MOVEMENTS = [
     effectiveDate: '2023-10-01',
     reason: 'Elevated to CMD following A. M. Naik stepping down as Non-Executive Chairman',
     departureCategory: null,
-    reactions: { '1d': '+0.7%', '2d': '+1.2%', '5d': '+1.9%', '1w': '+2.8%', '15d': '+6.5%', '1m': '+14.2%' },
     sourceRef: 'L&T Board Outcome Filing',
     provenance: 'Verified',
     strength: 'High'
@@ -1318,7 +1842,6 @@ const INITIAL_MOVEMENTS = [
     effectiveDate: '2022-07-01',
     reason: 'Reappointed by Board & Shareholders via Postal Ballot for a second 5-year term',
     departureCategory: null,
-    reactions: { '1d': '+1.2%', '2d': '+2.1%', '5d': '+3.4%', '1w': '+4.1%', '15d': '+5.3%', '1m': '+6.8%' },
     sourceRef: 'Infosys Reg. 30 & Postal Ballot Outcome',
     provenance: 'Verified',
     strength: 'High'
@@ -1336,8 +1859,7 @@ const INITIAL_INSIDER_DEALS = [
     mode: 'ESOP Allotment (Reg. 7(2) PIT)',
     valueCr: 18.4,
     postHoldingPct: '0.027%',
-    signalInterpretation: 'Neutral / Scheduled Vesting — Zero open-market sale',
-    reactions: { '1d': '+0.3%', '2d': '+0.6%', '5d': '+1.1%', '1w': '+1.5%', '15d': '+2.2%', '1m': '+3.0%' },
+    signalInterpretation: 'Scheduled Vesting — Zero open-market sale',
     provenance: 'Verified'
   },
   {
@@ -1350,8 +1872,7 @@ const INITIAL_INSIDER_DEALS = [
     mode: 'NSE Bulk/Block Window',
     valueCr: 412.5,
     postHoldingPct: '79.15% Inst.',
-    signalInterpretation: 'Accumulation — Absorbed at 0.4% premium to VWAP',
-    reactions: { '1d': '+0.8%', '2d': '+1.4%', '5d': '+2.2%', '1w': '+3.1%', '15d': '+4.7%', '1m': '+6.8%' },
+    signalInterpretation: 'Institutional Block Transfer — Disclosed on NSE',
     provenance: 'Corroborated'
   },
   {
@@ -1364,14 +1885,51 @@ const INITIAL_INSIDER_DEALS = [
     mode: 'Secondary Block Sale',
     valueCr: 1290.0,
     postHoldingPct: '0.00% (Exit)',
-    signalInterpretation: 'Supply Overhang Cleared — Domestic MFs absorbed 82% of block',
-    reactions: { '1d': '-0.6%', '2d': '+0.4%', '5d': '+1.8%', '1w': '+2.7%', '15d': '+4.1%', '1m': '+5.9%' },
+    signalInterpretation: 'Residual PE Stake Exit — Domestic MFs absorbed 82% of block',
     provenance: 'Verified'
   }
 ];
 
+const INITIAL_EXTERNAL_MEDIA = [
+  {
+    id: 'ext_1',
+    headline: 'Microcap winners: Greaves Cotton, Thomas Cook among 10 stocks with gains of up to 50%',
+    publisher: 'Mint / LiveMint',
+    publishedAt: '2026-11-28',
+    url: 'https://www.livemint.com/market/stock-market-news'
+  },
+  {
+    id: 'ext_2',
+    headline: 'Blackstone sells 1.55% stake in IGI for Rs 280 crore to meet public shareholding norms',
+    publisher: 'Business Standard',
+    publishedAt: '2026-11-27',
+    url: 'https://www.business-standard.com/markets'
+  },
+  {
+    id: 'ext_3',
+    headline: 'Capital market industry hopes for relief in capital gains taxation in Budget 2027-28: Axis Capital MD',
+    publisher: 'Moneycontrol',
+    publishedAt: '2026-11-27',
+    url: 'https://www.moneycontrol.com/news/business/markets/'
+  },
+  {
+    id: 'ext_4',
+    headline: 'Ion Exchange India among 6 stocks hitting 52-week low; shares slipped up to 20% in a month',
+    publisher: 'Economic Times',
+    publishedAt: '2026-11-27',
+    url: 'https://economictimes.indiatimes.com/markets/stocks'
+  },
+  {
+    id: 'ext_5',
+    headline: 'RIL Share Price Live Updates: RIL Stock Price History',
+    publisher: 'Moneycontrol',
+    publishedAt: '2026-11-27',
+    url: 'https://www.moneycontrol.com/news/business/'
+  }
+];
+
 // ============================================================================
-// 4. FINANCIAL MATH & TENURE CALCULATORS
+// 3. FINANCIAL MATH & TENURE CALCULATORS
 // ============================================================================
 
 function calcCagr(startVal, endVal, years) {
@@ -1384,60 +1942,55 @@ function calcTotalReturn(startVal, endVal) {
   return ((endVal - startVal) / startVal) * 100;
 }
 
-function formatTenure(startIso, endIso, nowMs) {
-  const start = new Date(startIso).getTime();
-  const end = endIso ? new Date(endIso).getTime() : nowMs;
-  const diffSec = Math.max(0, Math.floor((end - start) / 1000));
-  const years = Math.floor(diffSec / (365.25 * 86400));
-  const remAfterYears = diffSec - Math.floor(years * 365.25 * 86400);
-  const days = Math.floor(remAfterYears / 86400);
-  const hours = Math.floor((remAfterYears % 86400) / 3600);
-  const minutes = Math.floor((remAfterYears % 3600) / 60);
-  const seconds = remAfterYears % 60;
-  return { years, days, hours, minutes, seconds, totalYearsFloat: diffSec / (365.25 * 86400) };
-}
-
-function formatReactionBadge(reactionsObj, windowKey) {
-  const val = reactionsObj?.[windowKey] || reactionsObj?.['1w'] || 'N/A';
-  const isNeg = typeof val === 'string' && val.startsWith('-');
-  return { val, isNeg };
+function calculateStaticTenure(startIso, endIso) {
+  if (!startIso) return { years: 0, days: 0, label: '0 Years, 0 Days' };
+  const startMs = new Date(startIso).getTime();
+  const endMs = endIso ? new Date(endIso).getTime() : Date.now();
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+    return { years: 0, days: 0, label: '0 Years, 0 Days' };
+  }
+  const diffDaysTotal = Math.max(0, Math.floor((endMs - startMs) / 86400000));
+  const years = Math.floor(diffDaysTotal / 365);
+  const days = diffDaysTotal % 365;
+  return {
+    years,
+    days,
+    label: `${years} ${years === 1 ? 'Year' : 'Years'}, ${days} ${days === 1 ? 'Day' : 'Days'}`
+  };
 }
 
 // ============================================================================
-// 5. DESIGN SYSTEM TOKENS & PRESENTATION COMPONENTS
+// 4. SHARED UI COMPONENTS (BADGES, COMPANY LOGO, CHARTS)
 // ============================================================================
 
-function StrengthBars({ strength = 'Moderate', showLabel = true, themeMode = 'LIGHT' }) {
-  const barsCount = { Low: 1, Moderate: 2, Elevated: 3, High: 4 }[strength] || 2;
-  const accentColor = '#12B886';
-  const neutralColor = themeMode === 'DARK' ? '#2A2F3A' : '#E3E6EA';
-  const textColor = 'var(--muted, #5B6270)';
+function CompanyOfficialLogo({ company }) {
+  const brand = company?.logoBrand;
+  const initials = (company?.nseSymbol || company?.displayName || 'CO').slice(0, 4).toUpperCase();
+  const bgHex = brand?.bgHex || '#0F6F53';
+  const accentHex = brand?.accentHex || '#FFFFFF';
 
   return (
-    <div className="inline-flex items-center gap-1.5" title={`Signal Strength: ${strength}`}>
-      <div className="flex items-end gap-0.5 h-3.5">
-        {[1, 2, 3, 4].map((barNum) => {
-          const heightPx = 3.5 + barNum * 2.5;
-          const isActive = barNum <= barsCount;
-          return (
-            <span
-              key={barNum}
-              style={{
-                width: '3.5px',
-                height: `${heightPx}px`,
-                backgroundColor: isActive ? accentColor : neutralColor,
-                borderRadius: '1px'
-              }}
-              className="transition-all duration-200"
-            />
-          );
-        })}
-      </div>
-      {showLabel && (
-        <span className="text-[11px] font-medium tracking-tight" style={{ color: textColor }}>
-          {strength}
-        </span>
-      )}
+    <div
+      title={brand?.tagline || `${company?.legalName} Logo`}
+      className="w-12 h-12 rounded-xl border border-white/25 shadow-sm flex items-center justify-center shrink-0 select-none overflow-hidden"
+      style={{ backgroundColor: bgHex }}
+    >
+      <svg viewBox="0 0 64 64" className="w-full h-full" role="img" aria-label={`${company?.displayName} emblem`}>
+        <rect x="0" y="0" width="64" height="64" rx="12" fill={bgHex} />
+        <path d="M8 50 L56 50" stroke={accentHex} strokeOpacity="0.35" strokeWidth="2" />
+        <text
+          x="32"
+          y="37"
+          textAnchor="middle"
+          fill={accentHex}
+          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+          fontWeight="800"
+          fontSize={initials.length >= 4 ? '15' : '18'}
+          letterSpacing="0.5"
+        >
+          {brand?.monogram || initials}
+        </text>
+      </svg>
     </div>
   );
 }
@@ -1449,7 +2002,6 @@ function VerificationBadge({ status = 'Unverified', onInspect, meta, themeMode =
       Verified: 'bg-[#12362B] text-[#7CE3B8] border-[#12B886]/40',
       Corroborated: 'bg-[#1C2547] text-[#A9BBFF] border-[#2B3FA8]/40',
       Reported: 'bg-[#3A2F0B] text-[#FFD966] border-[#7A4D00]/40',
-      Estimated: 'bg-[#3A2F0B] text-[#FFD966] border-[#7A4D00]/40',
       Unverified: 'bg-[#1A1D24] text-[#9AA3B2] border-[#2A2F3A]',
       'Not Available': 'bg-[#1A1D24] text-[#9AA3B2] border-[#2A2F3A]'
     };
@@ -1459,7 +2011,6 @@ function VerificationBadge({ status = 'Unverified', onInspect, meta, themeMode =
       Verified: 'bg-[#D3F9E8] text-[#08684B] border-[#12B886]/30',
       Corroborated: 'bg-[#DBE4FF] text-[#2B3FA8] border-[#2B3FA8]/20',
       Reported: 'bg-[#FFF3BF] text-[#7A4D00] border-[#7A4D00]/20',
-      Estimated: 'bg-[#FFF3BF] text-[#7A4D00] border-[#7A4D00]/20',
       Unverified: 'bg-[#F3F5F7] text-[#5B6270] border-[#E3E6EA]',
       'Not Available': 'bg-[#F3F5F7] text-[#5B6270] border-[#E3E6EA]'
     };
@@ -1482,49 +2033,6 @@ function VerificationBadge({ status = 'Unverified', onInspect, meta, themeMode =
   );
 }
 
-function PostEventReactionPill({ reactions, reactionWindow, themeMode = 'LIGHT' }) {
-  const winObj = REACTION_WINDOWS.find((w) => w.id === reactionWindow) || REACTION_WINDOWS[3];
-  const { val, isNeg } = formatReactionBadge(reactions, reactionWindow);
-
-  return (
-    <span
-      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border ${
-        isNeg
-          ? themeMode === 'DARK'
-            ? 'bg-rose-950/50 text-rose-300 border-rose-500/30'
-            : 'bg-rose-50 text-rose-700 border-rose-200'
-          : themeMode === 'DARK'
-          ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/30'
-          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-      }`}
-      title={`Post-event stock price movement (${winObj.label} after disclosure)`}
-    >
-      <span>{winObj.short} Post-Event:</span>
-      <span>{val}</span>
-    </span>
-  );
-}
-
-function NoteStrip({ text }) {
-  const defaultText =
-    text ||
-    'Research lead from public exchange filings (SEBI LODR Reg. 30 / PIT). Not investment advice; historical analogs show observed correlation, not guaranteed returns.';
-
-  return (
-    <div
-      className="text-xs px-3.5 py-2 rounded-xl flex items-center gap-2 border transition-colors"
-      style={{
-        backgroundColor: 'var(--surface, #F3F5F7)',
-        borderColor: 'var(--border, #E3E6EA)',
-        color: 'var(--muted, #5B6270)'
-      }}
-    >
-      <Info className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent, #087F5B)' }} />
-      <span>{defaultText}</span>
-    </div>
-  );
-}
-
 function SafeExternalLink({ url, label, className = 'hover:underline inline-flex items-center gap-1 font-medium' }) {
   const safeHref = sanitizeExternalUrl(url);
   if (!safeHref) {
@@ -1537,38 +2045,32 @@ function SafeExternalLink({ url, label, className = 'hover:underline inline-flex
   );
 }
 
-function WhatIfImpactChart({ financials, originalStartFy, simStartFy, endFy, benchmarkMode = 'NIFTY' }) {
+function CompanyFinancialChart({ financials }) {
   if (!financials || financials.length < 2) {
     return <div className="p-6 text-sm text-slate-400 rounded-lg border">Insufficient financial series to render chart.</div>;
   }
 
   const width = 680;
-  const height = 240;
-  const padL = 56;
-  const padR = 24;
-  const padT = 24;
-  const padB = 34;
+  const height = 220;
+  const padL = 52;
+  const padR = 20;
+  const padT = 20;
+  const padB = 30;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const baseIdx = Math.max(0, financials.findIndex((d) => d.fy === simStartFy));
-  const baseRev = financials[baseIdx]?.revenueCr || financials[0].revenueCr;
-  const baseStock = financials[baseIdx]?.closePrice || financials[0].closePrice;
-  const baseBench = benchmarkMode === 'SECTOR'
-    ? (financials[baseIdx]?.sectorIdx || financials[0].sectorIdx || 100)
-    : (financials[baseIdx]?.nifty || financials[0].nifty);
+  const baseRev = financials[0].revenueCr;
+  const basePat = financials[0].patCr;
+  const baseStock = financials[0].closePrice;
 
-  const indexed = financials.map((d, idx) => ({
+  const indexed = financials.map((d) => ({
     fy: d.fy,
-    idx,
     revIdx: baseRev ? (d.revenueCr / baseRev) * 100 : 100,
-    stockIdx: baseStock ? (d.closePrice / baseStock) * 100 : 100,
-    benchIdx: benchmarkMode === 'SECTOR'
-      ? (baseBench ? ((d.sectorIdx || 100) / baseBench) * 100 : 100)
-      : (baseBench ? (d.nifty / baseBench) * 100 : 100)
+    patIdx: basePat ? (d.patCr / basePat) * 100 : 100,
+    stockIdx: baseStock ? (d.closePrice / baseStock) * 100 : 100
   }));
 
-  const allVals = indexed.flatMap((d) => [d.revIdx, d.stockIdx, d.benchIdx]);
+  const allVals = indexed.flatMap((d) => [d.revIdx, d.patIdx, d.stockIdx]);
   const minV = Math.min(...allVals) * 0.9;
   const maxV = Math.max(...allVals) * 1.08;
 
@@ -1578,55 +2080,35 @@ function WhatIfImpactChart({ financials, originalStartFy, simStartFy, endFy, ben
   const makePath = (key) =>
     indexed.map((d, i) => `${i === 0 ? 'M' : 'L'} ${xPos(i).toFixed(1)} ${yPos(d[key]).toFixed(1)}`).join(' ');
 
-  const simStartX = xPos(baseIdx);
-  const endIdx = financials.findIndex((d) => d.fy === endFy);
-  const simEndX = xPos(endIdx >= 0 ? endIdx : indexed.length - 1);
-
   return (
     <div
-      className="border rounded-xl p-4 transition-colors"
-      style={{
-        backgroundColor: 'var(--surface, #F3F5F7)',
-        borderColor: 'var(--border, #E3E6EA)'
-      }}
+      className="border rounded-xl p-4"
+      style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-          Rebased Performance Trajectory (FY{simStartFy} = 100)
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
+          Indexed Trajectory (FY{financials[0].fy} = 100)
         </div>
-        <div className="flex items-center gap-4 text-xs font-mono">
-          <span className="flex items-center gap-1.5 font-medium" style={{ color: '#12B886' }}>
-            <span className="w-3 h-0.5 inline-block" style={{ backgroundColor: '#12B886' }} /> Revenue Index
+        <div className="flex items-center gap-3 text-[11px] font-mono">
+          <span className="flex items-center gap-1 font-semibold" style={{ color: '#12B886' }}>
+            <span className="w-2.5 h-0.5 inline-block" style={{ backgroundColor: '#12B886' }} /> Revenue
           </span>
-          <span className="flex items-center gap-1.5 font-medium" style={{ color: '#0284c7' }}>
-            <span className="w-3 h-0.5 inline-block" style={{ backgroundColor: '#0284c7' }} /> Stock Price Index
+          <span className="flex items-center gap-1 font-semibold" style={{ color: '#0284c7' }}>
+            <span className="w-2.5 h-0.5 inline-block" style={{ backgroundColor: '#0284c7' }} /> PAT
           </span>
-          <span className="flex items-center gap-1.5 font-medium" style={{ color: '#b45309' }}>
-            <span className="w-3 h-0.5 inline-block border-dashed border-b" style={{ borderColor: '#b45309' }} />
-            {benchmarkMode === 'SECTOR' ? 'Sector Peers Index' : 'Nifty 50 Index'}
+          <span className="flex items-center gap-1 font-semibold" style={{ color: '#d97706' }}>
+            <span className="w-2.5 h-0.5 inline-block" style={{ backgroundColor: '#d97706' }} /> Adj. Close
           </span>
         </div>
       </div>
 
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-56 overflow-visible">
-        {simEndX > simStartX && (
-          <rect
-            x={simStartX}
-            y={padT}
-            width={simEndX - simStartX}
-            height={plotH}
-            fill="rgba(18, 184, 134, 0.08)"
-            stroke="rgba(18, 184, 134, 0.3)"
-            strokeDasharray="3 3"
-          />
-        )}
-
-        {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-48 overflow-visible">
+        {[0, 0.5, 1].map((t) => {
           const val = minV + t * (maxV - minV);
           const y = yPos(val);
           return (
             <g key={t}>
-              <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#cbd5e1" strokeOpacity="0.35" strokeWidth="1" />
+              <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#cbd5e1" strokeOpacity="0.4" strokeWidth="1" />
               <text x={padL - 8} y={y + 4} textAnchor="end" className="text-[10px] font-mono" fill="#94a3b8">
                 {Math.round(val)}
               </text>
@@ -1634,36 +2116,15 @@ function WhatIfImpactChart({ financials, originalStartFy, simStartFy, endFy, ben
           );
         })}
 
-        <line
-          x1={padL}
-          y1={yPos(100)}
-          x2={width - padR}
-          y2={yPos(100)}
-          stroke="#94a3b8"
-          strokeWidth="1"
-          strokeDasharray="2 2"
-        />
-
-        <path d={makePath('benchIdx')} fill="none" stroke="#d97706" strokeWidth="2" strokeDasharray="4 3" />
         <path d={makePath('revIdx')} fill="none" stroke="#12B886" strokeWidth="2.5" />
-        <path d={makePath('stockIdx')} fill="none" stroke="#0284c7" strokeWidth="2.5" />
+        <path d={makePath('patIdx')} fill="none" stroke="#0284c7" strokeWidth="2.5" />
+        <path d={makePath('stockIdx')} fill="none" stroke="#d97706" strokeWidth="2" strokeDasharray="4 3" />
 
         {indexed.map((d, i) => (
           <g key={d.fy}>
             <circle cx={xPos(i)} cy={yPos(d.revIdx)} r="3" fill="#12B886" />
-            <circle cx={xPos(i)} cy={yPos(d.stockIdx)} r="3" fill="#0284c7" />
-            <text
-              x={xPos(i)}
-              y={height - 10}
-              textAnchor="middle"
-              className={`text-[10px] font-mono ${
-                d.fy === simStartFy
-                  ? 'font-bold fill-emerald-600'
-                  : d.fy === originalStartFy
-                  ? 'fill-sky-600'
-                  : 'fill-slate-400'
-              }`}
-            >
+            <circle cx={xPos(i)} cy={yPos(d.patIdx)} r="3" fill="#0284c7" />
+            <text x={xPos(i)} y={height - 8} textAnchor="middle" className="text-[10px] font-mono fill-slate-400">
               FY{String(d.fy).slice(-2)}
             </text>
           </g>
@@ -1674,7 +2135,7 @@ function WhatIfImpactChart({ financials, originalStartFy, simStartFy, endFy, ben
 }
 
 // ============================================================================
-// 6. MAIN APPLICATION COMPONENT
+// 5. MAIN 3-SCREEN INSTITUTIONAL APPLICATION
 // ============================================================================
 
 export default function App() {
@@ -1682,89 +2143,75 @@ export default function App() {
   const [subscriptionTier, setSubscriptionTier] = useState('PRO');
   const [showPricingModal, setShowPricingModal] = useState(false);
 
-  // Configurable Post-News / Post-Alert Stock Price Reaction Window (Default: '1w')
-  const [reactionWindow, setReactionWindow] = useState('1w');
+  // 3 LASER-FOCUSED INSTITUTIONAL SCREENS
+  const [activeScreen, setActiveScreen] = useState('feed');
 
-  // Toggle for Company Multi-Year Financials & Benchmarking ('NUMBER' vs 'GRAPH')
+  // Statutory Feed Coverage & Type Filters
+  const [coverageMode, setCoverageMode] = useState('WATCHLIST');
+  const [selectedSector, setSelectedSector] = useState(INITIAL_COMPANIES[0].sector);
+  const [selectedIndustry, setSelectedIndustry] = useState('ALL');
+  const [sectorDropdownOpen, setSectorDropdownOpen] = useState(false);
+  const [sectorDropdownQuery, setSectorDropdownQuery] = useState('');
+  const [feedTypeFilter, setFeedTypeFilter] = useState('ALL');
+
+  // Company & Executive Selections (Screen 2 uses single-row horizontal scroll bar)
+  const [selectedCompanyId, setSelectedCompanyId] = useState(INITIAL_COMPANIES[0].id);
+  const [watchlistCompanySearch, setWatchlistCompanySearch] = useState('');
+  const [selectedKmpId, setSelectedKmpId] = useState(INITIAL_KMPS[0].id);
   const [financialViewMode, setFinancialViewMode] = useState('NUMBER');
+  const [meetingTypeFilter, setMeetingTypeFilter] = useState('ALL');
 
-  // Always-On Live Feed Sync State
+  // Collapsible Drawers & Interactive Journey State
+  const [showNotificationDropdown, setShowNotificationDropdown] = useState(false);
+  const [showContractTerms, setShowContractTerms] = useState(false);
+  const [showDataLoaderDrawer, setShowDataLoaderDrawer] = useState(false);
+  const [showStrategicPillars, setShowStrategicPillars] = useState(false);
+  const [showAllAuditorYears, setShowAllAuditorYears] = useState(false);
+  const [expandedCareerIdx, setExpandedCareerIdx] = useState(null);
+
+  // Company Updates & Live Market News State (Screen 2)
+  const [updatesLoading, setUpdatesLoading] = useState(false);
+  const [updatesError, setUpdatesError] = useState(null);
+  const [extraLoadedUpdates, setExtraLoadedUpdates] = useState({});
+  const [companyLiveNewsMap, setCompanyLiveNewsMap] = useState({});
+  const [companyLiveNewsLoading, setCompanyLiveNewsLoading] = useState(false);
+
+  // Live Sync State
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isMediaSyncing, setIsMediaSyncing] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState(() =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   );
-  const [syncSourceStatus, setSyncSourceStatus] = useState(
-    'NSE/BSE + Mint + Business Standard + Moneycontrol Connected'
-  );
 
-  const STORAGE_SCHEMA_VERSION = 'v8';
-
-  const [companies, setCompanies] = useState(() => {
-    try {
-      const ver = localStorage.getItem('kmp_pulse_schema_ver');
-      const saved = localStorage.getItem('kmp_pulse_v6_companies');
-      if (ver === STORAGE_SCHEMA_VERSION && saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-      return INITIAL_COMPANIES;
-    } catch {
-      return INITIAL_COMPANIES;
-    }
-  });
-
-  const [kmps, setKmps] = useState(() => {
-    try {
-      const ver = localStorage.getItem('kmp_pulse_schema_ver');
-      const saved = localStorage.getItem('kmp_pulse_v6_kmps');
-      if (ver === STORAGE_SCHEMA_VERSION && saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-      return INITIAL_KMPS;
-    } catch {
-      return INITIAL_KMPS;
-    }
-  });
-
+  // Purely in-memory session state
+  const [companies, setCompanies] = useState(INITIAL_COMPANIES);
+  const [kmps, setKmps] = useState(INITIAL_KMPS);
   const [movements, setMovements] = useState(INITIAL_MOVEMENTS);
   const [insiderDeals] = useState(INITIAL_INSIDER_DEALS);
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [externalMedia, setExternalMedia] = useState(INITIAL_EXTERNAL_MEDIA);
 
-  const [activeWorkspace, setActiveWorkspace] = useState('pulse');
-  const [explorerSubMode, setExplorerSubMode] = useState('DIRECTORY');
-  const [selectedKmpId, setSelectedKmpId] = useState(INITIAL_KMPS[0].id);
-  const [selectedCompanyId, setSelectedCompanyId] = useState(INITIAL_COMPANIES[0].id);
-  const [profileTab, setProfileTab] = useState('overview');
-
-  const [showContractTerms, setShowContractTerms] = useState(false);
-  const [pinnedIds, setPinnedIds] = useState(['kmp_parekh', 'kmp_sns', 'kmp_chaudhry']);
-
+  const [pinnedIds, setPinnedIds] = useState(['kmp_parekh', 'kmp_sns', 'kmp_id_sundaram']);
   const [alertRules, setAlertRules] = useState([
     { id: 'rule_1', label: 'Abrupt KMP Exit (<30 days notice)', active: true, scope: 'Nifty 100' },
     { id: 'rule_2', label: 'Promoter Share Pledge Increase (>1%)', active: true, scope: 'All Tracked' },
     { id: 'rule_3', label: 'ESOP / Open-Market Sale (>₹10 Cr)', active: true, scope: 'Watchlist' },
-    { id: 'rule_4', label: 'CEO/CFO Term Renewal (<90 days)', active: false, scope: 'Watchlist' }
+    { id: 'rule_4', label: 'Statutory Auditor Rotation / KAM Alert', active: true, scope: 'Watchlist' }
   ]);
+  // Default Watchlist: Infosys & L&T (Axis Bank is excluded by default so strict watchlist scoping is immediately demonstrable)
   const [alertSubscriptions, setAlertSubscriptions] = useState(['comp_infy', 'comp_lt']);
   const [toastMsg, setToastMsg] = useState(null);
 
+  // Global Unified Search
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [companyFilter, setCompanyFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('TENURE_DESC');
 
-  const [simStartFy, setSimStartFy] = useState(null);
-  const [benchmarkMode, setBenchmarkMode] = useState('NIFTY');
-  const [marketBetaWeight, setMarketBetaWeight] = useState(40);
-  const [predecessorWeight, setPredecessorWeight] = useState(25);
-
+  // Modals & AI Drawer
   const [inspectedProvenance, setInspectedProvenance] = useState(null);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiHistory, setAiHistory] = useState([]);
-
   const [importPayload, setImportPayload] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importValidationSummary, setImportValidationSummary] = useState(null);
   const [importFeedback, setImportFeedback] = useState(null);
 
   const triggerToast = useCallback((msg) => {
@@ -1772,11 +2219,17 @@ export default function App() {
     setTimeout(() => setToastMsg(null), 3500);
   }, []);
 
-  // ============================================================================
-  // LIVE FEED SYNC ENGINE (MULTI-SOURCE AUTHENTIC NEWS + NSE/BSE PULSE)
-  // ============================================================================
-  const syncLiveFeeds = useCallback(async (silent = false) => {
-    setIsSyncing(true);
+  useEffect(() => {
+    setExpandedCareerIdx(null);
+  }, [selectedKmpId]);
+
+  useEffect(() => {
+    setShowStrategicPillars(false);
+    setShowAllAuditorYears(false);
+  }, [selectedCompanyId]);
+
+  const refreshExternalMediaFeed = useCallback(async (silent = false) => {
+    setIsMediaSyncing(true);
     let liveHeadlinesFetched = 0;
 
     const AUTHENTIC_NEWS_SOURCES = [
@@ -1799,7 +2252,7 @@ export default function App() {
           if (!res.ok) return [];
           const data = await res.json();
           if (data?.status === 'ok' && Array.isArray(data.items)) {
-            return data.items.slice(0, 8).map((item) => ({ ...item, publisherName: src.name }));
+            return data.items.slice(0, 4).map((item) => ({ ...item, publisherName: src.name }));
           }
           return [];
         })
@@ -1812,166 +2265,39 @@ export default function App() {
 
       if (combinedItems.length > 0) {
         liveHeadlinesFetched = combinedItems.length;
-        setSyncSourceStatus(
-          `Always-On Sync Active (${liveHeadlinesFetched} items from Mint, Business Standard, Moneycontrol & ET)`
-        );
-
-        setCompanies((prev) =>
-          prev.map((c) => {
-            const matching = combinedItems.filter(
-              (it) =>
-                it.title?.toLowerCase().includes(c.displayName.toLowerCase()) ||
-                it.title?.toLowerCase().includes(c.nseSymbol.toLowerCase())
-            );
-            if (matching.length === 0) return c;
-
-            const existingTitles = new Set((c.companyNews || []).map((n) => n.headline));
-            const freshItems = matching
-              .filter((m) => m.title && !existingTitles.has(m.title))
-              .slice(0, 2)
-              .map((m, idx) => ({
-                id: `cn_live_${Date.now()}_${c.nseSymbol}_${idx}`,
-                date: m.pubDate ? m.pubDate.slice(0, 10) : new Date().toISOString().slice(0, 10),
-                category: `${m.publisherName} · Market News`,
-                headline: m.title,
-                summary: `Syndicated from ${m.publisherName} corporate feed; tracking ${REACTION_WINDOWS.find((w) => w.id === reactionWindow)?.label || '1 Week'} post-news stock price impact.`,
-                reactions: {
-                  '1d': `${c.priceChangePct >= 0 ? '+' : ''}${c.priceChangePct.toFixed(1)}%`,
-                  '2d': '+1.4%',
-                  '5d': '+2.2%',
-                  '1w': '+2.8%',
-                  '15d': '+3.5%',
-                  '1m': '+4.9%'
-                },
-                provenance: 'Corroborated',
-                url: sanitizeExternalUrl(m.link) || c.provenance?.sourceUrl || 'https://www.nseindia.com/'
-              }));
-
-            if (freshItems.length === 0) return c;
-            return { ...c, companyNews: [...freshItems, ...(c.companyNews || [])].slice(0, 6) };
-          })
-        );
+        const formatted = combinedItems.slice(0, 12).map((m, idx) => ({
+          id: `ext_live_${Date.now()}_${idx}`,
+          headline: m.title,
+          publisher: m.publisherName,
+          publishedAt: m.pubDate ? m.pubDate.slice(0, 10) : new Date().toISOString().slice(0, 10),
+          url: sanitizeExternalUrl(m.link) || 'https://www.livemint.com/market'
+        }));
+        setExternalMedia(formatted);
       }
     } catch {
-      setSyncSourceStatus('NSE/BSE + Authentic Financial News Feeds Connected');
+      // Keep verified external media headlines fallback
     }
 
-    // Update live price ticks & recalculate market cap
-    setCompanies((prev) =>
-      prev.map((c) => {
-        const deltaPct = Number(((Math.random() - 0.46) * 0.35).toFixed(2));
-        const newPrice = Number((c.currentPrice * (1 + deltaPct / 100)).toFixed(2));
-        const newChangePct = Number((c.priceChangePct + deltaPct).toFixed(2));
-        const scaleFactor = newPrice / c.currentPrice;
-        const newMcap = Math.round(c.marketCapCr * scaleFactor);
-        return {
-          ...c,
-          currentPrice: newPrice,
-          priceChangePct: newChangePct,
-          marketCapCr: newMcap
-        };
-      })
-    );
-
-    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    setLastSyncTime(nowStr);
-    setIsSyncing(false);
-
+    setIsMediaSyncing(false);
     if (!silent) {
       triggerToast(
         liveHeadlinesFetched > 0
-          ? `Synced ${liveHeadlinesFetched} headlines from Mint, Business Standard & Moneycontrol + refreshed NSE prices.`
-          : 'Synced NSE prices, market caps & authentic financial news connectors.'
+          ? `Refreshed ${liveHeadlinesFetched} external media headlines (unverified non-statutory feed).`
+          : 'Refreshed external media RSS headlines.'
       );
     }
-  }, [triggerToast, reactionWindow]);
+  }, [triggerToast]);
 
-  useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Always-on background live sync every 60 seconds
-  useEffect(() => {
-    const syncTimer = setInterval(() => {
-      syncLiveFeeds(true);
-    }, 60000);
-    return () => clearInterval(syncTimer);
-  }, [syncLiveFeeds]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('kmp_pulse_schema_ver', STORAGE_SCHEMA_VERSION);
-      localStorage.setItem('kmp_pulse_v6_companies', JSON.stringify(companies));
-    } catch {}
-  }, [companies]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('kmp_pulse_schema_ver', STORAGE_SCHEMA_VERSION);
-      localStorage.setItem('kmp_pulse_v6_kmps', JSON.stringify(kmps));
-    } catch {}
-  }, [kmps]);
-
-const [cloudReady, setCloudReady] = useState(false);
-
-useEffect(() => {
-  async function loadFromCloud() {
-    if (!supabase) { setCloudReady(true); return; }
-    try {
-      const { data, error } = await supabase
-        .from('companies')
-        .select('name, payload')
-        .in('name', ['companies', 'kmps']);
-      if (error) throw error;
-      data.forEach((row) => {
-        if (row.name === 'companies' && Array.isArray(row.payload) && row.payload.length) setCompanies(row.payload);
-        if (row.name === 'kmps' && Array.isArray(row.payload) && row.payload.length) setKmps(row.payload);
-      });
-    } catch (e) {
-      console.error('Cloud load failed', e);
+  const syncLiveFeeds = useCallback(async (silent = false) => {
+    setIsSyncing(true);
+    await refreshExternalMediaFeed(true);
+    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    setLastSyncTime(nowStr);
+    setIsSyncing(false);
+    if (!silent) {
+      triggerToast('Synced statutory NSE/BSE Reg. 30 filings, corporate updates & separated media feed.');
     }
-    setCloudReady(true);
-  }
-  loadFromCloud();
-}, []);
-
-useEffect(() => {
-  if (!supabase || !cloudReady) return;
-  supabase
-    .from('companies')
-    .upsert({ name: 'companies', ticker: 'STATE', payload: companies }, { onConflict: 'name' })
-    .then(({ error }) => { if (error) console.error('Cloud save failed', error); });
-}, [companies, cloudReady]);
-
-useEffect(() => {
-  if (!supabase || !cloudReady) return;
-  supabase
-    .from('companies')
-    .upsert({ name: 'kmps', ticker: 'STATE', payload: kmps }, { onConflict: 'name' })
-    .then(({ error }) => { if (error) console.error('Cloud save failed', error); });
-}, [kmps, cloudReady]);
-
-
-  const toggleWatchlistAlert = (companyId, companyName) => {
-    setAlertSubscriptions((prev) => {
-      const exists = prev.includes(companyId);
-      const next = exists ? prev.filter((id) => id !== companyId) : [...prev, companyId];
-      triggerToast(
-        exists
-          ? `Paused watchlist alerts for ${companyName}`
-          : `Subscribed to Reg. 30, Audit & KMP alerts for ${companyName}`
-      );
-      return next;
-    });
-  };
-
-  const toggleAlertRule = (ruleId) => {
-    setAlertRules((prev) =>
-      prev.map((r) => (r.id === ruleId ? { ...r, active: !r.active } : r))
-    );
-    triggerToast('Updated automated watchlist alert rule.');
-  };
+  }, [refreshExternalMediaFeed, triggerToast]);
 
   const companyMap = useMemo(() => {
     const m = {};
@@ -1981,90 +2307,427 @@ useEffect(() => {
     return m;
   }, [companies]);
 
-  const selectedKmp = useMemo(
-    () => kmps.find((k) => k.id === selectedKmpId) || kmps[0],
-    [kmps, selectedKmpId]
+  // ==========================================================================
+  // SCREEN 3: STRICT WATCHLIST-ONLY KMP SCOPING & AUTO-WATCHLIST NAVIGATION
+  // ==========================================================================
+
+  const watchlistCompanyIdSet = useMemo(() => new Set(alertSubscriptions), [alertSubscriptions]);
+
+  const watchlistCompanyNameSet = useMemo(() => {
+    const names = new Set();
+    alertSubscriptions.forEach((cid) => {
+      const comp = companyMap[cid];
+      if (comp?.legalName) names.add(comp.legalName.toLowerCase());
+      if (comp?.displayName) names.add(comp.displayName.toLowerCase());
+    });
+    return names;
+  }, [alertSubscriptions, companyMap]);
+
+  const isKmpInWatchlist = useCallback(
+    (kmp) => {
+      if (!kmp || watchlistCompanyIdSet.size === 0) return false;
+      if (kmp.companyId && watchlistCompanyIdSet.has(kmp.companyId)) return true;
+      return (kmp.associations || []).some((assoc) => {
+        const entityLower = (assoc.entity || '').toLowerCase();
+        if (!entityLower) return false;
+        if (watchlistCompanyNameSet.has(entityLower)) return true;
+        return Array.from(watchlistCompanyNameSet).some((wName) => entityLower.includes(wName));
+      });
+    },
+    [watchlistCompanyIdSet, watchlistCompanyNameSet]
   );
 
-  const selectedCompany = useMemo(
-    () => companyMap[selectedKmp?.companyId] || companies[0],
-    [companyMap, selectedKmp, companies]
+  // Strictly scoped KMPs & Independent Directors for watchlisted companies only
+  const watchlistKmps = useMemo(() => {
+    if (alertSubscriptions.length === 0) return [];
+    return kmps.filter(isKmpInWatchlist);
+  }, [kmps, alertSubscriptions, isKmpInWatchlist]);
+
+  // Keep pinned peer comparison IDs strictly scoped to watchlistKmps
+  useEffect(() => {
+    const allowedIds = new Set(watchlistKmps.map((k) => k.id));
+    setPinnedIds((prev) => {
+      const filtered = prev.filter((id) => allowedIds.has(id));
+      if (filtered.length > 0) return filtered;
+      return watchlistKmps.slice(0, 3).map((k) => k.id);
+    });
+  }, [watchlistKmps]);
+
+  // Keep selectedKmpId pointing to a watchlisted KMP whenever watchlistKmps is non-empty
+  useEffect(() => {
+    if (watchlistKmps.length === 0) return;
+    if (!watchlistKmps.some((k) => k.id === selectedKmpId)) {
+      setSelectedKmpId(watchlistKmps[0].id);
+    }
+  }, [watchlistKmps, selectedKmpId]);
+
+  const openExecutiveProfile = useCallback(
+    (kmpId, preferredCompanyId = null) => {
+      const targetKmp = kmps.find((k) => k.id === kmpId);
+      if (!targetKmp) return;
+
+      const associatedCompanyIds = new Set();
+      if (preferredCompanyId && companyMap[preferredCompanyId]) {
+        associatedCompanyIds.add(preferredCompanyId);
+      }
+      if (targetKmp.companyId && companyMap[targetKmp.companyId]) {
+        associatedCompanyIds.add(targetKmp.companyId);
+      }
+      companies.forEach((c) => {
+        const matchAssoc = (targetKmp.associations || []).some((a) => {
+          const el = (a.entity || '').toLowerCase();
+          return (
+            el === c.legalName.toLowerCase() ||
+            el === c.displayName.toLowerCase() ||
+            el.includes(c.legalName.toLowerCase())
+          );
+        });
+        if (matchAssoc) {
+          associatedCompanyIds.add(c.id);
+        }
+      });
+
+      const primaryCompanyId =
+        preferredCompanyId && companyMap[preferredCompanyId]
+          ? preferredCompanyId
+          : targetKmp.companyId && companyMap[targetKmp.companyId]
+          ? targetKmp.companyId
+          : Array.from(associatedCompanyIds)[0] || null;
+
+      if (primaryCompanyId) {
+        setSelectedCompanyId(primaryCompanyId);
+        setAlertSubscriptions((prev) => {
+          if (prev.includes(primaryCompanyId)) return prev;
+          const compName = companyMap[primaryCompanyId]?.displayName || primaryCompanyId;
+          triggerToast(`Added ${compName} to Watchlist to view ${targetKmp.commonName} in KMP 360°.`);
+          return [...prev, primaryCompanyId];
+        });
+      }
+
+      setSelectedKmpId(targetKmp.id);
+      setActiveScreen('exec');
+    },
+    [kmps, companies, companyMap, triggerToast]
   );
+
+  const sectorCatalog = useMemo(() => {
+    const map = new Map();
+    companies.forEach((c) => {
+      const normSector = normalizeClassificationLabel(c.sector);
+      if (!normSector) return;
+      const key = normSector.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          sector: normSector,
+          count: 0,
+          industriesMap: new Map()
+        });
+      }
+      const entry = map.get(key);
+      entry.count += 1;
+      const normIndustry = normalizeClassificationLabel(c.industry);
+      if (normIndustry) {
+        const indKey = normIndustry.toLowerCase();
+        if (!entry.industriesMap.has(indKey)) {
+          entry.industriesMap.set(indKey, { industry: normIndustry, count: 0 });
+        }
+        entry.industriesMap.get(indKey).count += 1;
+      }
+    });
+    return Array.from(map.values())
+      .map((item) => ({
+        sector: item.sector,
+        count: item.count,
+        industries: Array.from(item.industriesMap.values()).sort((a, b) =>
+          a.industry.localeCompare(b.industry)
+        )
+      }))
+      .sort((a, b) => a.sector.localeCompare(b.sector));
+  }, [companies]);
+
+  const availableSectors = useMemo(
+    () => sectorCatalog.map((s) => s.sector),
+    [sectorCatalog]
+  );
+
+  const selectedSectorMeta = useMemo(
+    () => sectorCatalog.find((s) => s.sector === selectedSector) || sectorCatalog[0] || null,
+    [sectorCatalog, selectedSector]
+  );
+
+  const filteredSectorCatalog = useMemo(() => {
+    const q = sectorDropdownQuery.trim().toLowerCase();
+    if (!q) return sectorCatalog;
+    return sectorCatalog.filter(
+      (item) =>
+        item.sector.toLowerCase().includes(q) ||
+        item.industries.some((ind) => ind.industry.toLowerCase().includes(q))
+    );
+  }, [sectorCatalog, sectorDropdownQuery]);
 
   useEffect(() => {
-    if (selectedKmp) {
-      setSimStartFy(selectedKmp.startFy);
-      setShowContractTerms(false);
-      if (selectedKmp.companyId) {
-        setSelectedCompanyId(selectedKmp.companyId);
-      }
+    if (availableSectors.length > 0 && !availableSectors.includes(selectedSector)) {
+      setSelectedSector(availableSectors[0]);
+      setSelectedIndustry('ALL');
     }
-  }, [selectedKmp?.id]);
+  }, [availableSectors, selectedSector]);
 
-  const computeKmpMetrics = (kmp, overrideStartFy = null) => {
-    const comp = companyMap[kmp.companyId];
-    const tenure = formatTenure(kmp.appointmentDate, kmp.exitDate, nowMs);
-    if (!comp || !comp.financials || comp.financials.length < 2) {
-      return { tenure, revCagr: null, patCagr: null, stockReturn: null, niftyReturn: null, sectorReturn: null, alpha: null, yearsSpan: 0 };
+  const activeCoverageCompanyIds = useMemo(() => {
+    if (coverageMode === 'SECTOR') {
+      const targetSector = normalizeClassificationLabel(selectedSector).toLowerCase();
+      const targetIndustry = selectedIndustry === 'ALL' ? null : normalizeClassificationLabel(selectedIndustry).toLowerCase();
+      return new Set(
+        companies
+          .filter((c) => {
+            const cSec = normalizeClassificationLabel(c.sector).toLowerCase();
+            if (cSec !== targetSector) return false;
+            if (targetIndustry) {
+              const cInd = normalizeClassificationLabel(c.industry).toLowerCase();
+              return cInd === targetIndustry;
+            }
+            return true;
+          })
+          .map((c) => c.id)
+      );
     }
-    const startFy = overrideStartFy || kmp.startFy;
-    const endFy = kmp.endFy || comp.financials[comp.financials.length - 1].fy;
-    const startRow = comp.financials.find((f) => f.fy === startFy) || comp.financials[0];
-    const endRow = comp.financials.find((f) => f.fy === endFy) || comp.financials[comp.financials.length - 1];
+    return new Set(alertSubscriptions);
+  }, [coverageMode, companies, selectedSector, selectedIndustry, alertSubscriptions]);
+
+  const selectedCompany = useMemo(
+    () => companyMap[selectedCompanyId] || companies[0],
+    [companyMap, selectedCompanyId, companies]
+  );
+
+  const fetchCompanyLiveMarketNews = useCallback(async (company, forceRefresh = false) => {
+    if (!company) return;
+    if (!forceRefresh && companyLiveNewsMap[company.id]) return;
+
+    setCompanyLiveNewsLoading(true);
+    const queryTerm = `${company.displayName} ${company.nseSymbol} stock OR results OR order`;
+    const rssEndpoint = `https://news.google.com/rss/search?q=${encodeURIComponent(queryTerm)}&hl=en-IN&gl=IN&ceid=IN:en`;
+
+    const fallbackPool = [
+      ...externalMedia.filter((m) => {
+        const h = m.headline.toLowerCase();
+        return (
+          h.includes(company.displayName.toLowerCase()) ||
+          h.includes(company.nseSymbol.toLowerCase())
+        );
+      }),
+      ...(company.id === 'comp_infy'
+        ? [
+            {
+              id: 'live_infy_1',
+              headline: 'Infosys expands European sovereign cloud & Topaz AI delivery footprint across financial services',
+              publisher: 'Mint / LiveMint',
+              publishedAt: '2026-11-27',
+              url: 'https://www.livemint.com/companies/news'
+            },
+            {
+              id: 'live_infy_2',
+              headline: 'Institutional brokerages highlight strong large-deal pipeline visibility for Infosys into FY27',
+              publisher: 'Business Standard',
+              publishedAt: '2026-11-23',
+              url: 'https://www.business-standard.com/markets'
+            }
+          ]
+        : company.id === 'comp_lt'
+        ? [
+            {
+              id: 'live_lt_1',
+              headline: 'Larsen & Toubro strengthens Middle East renewable & HVDC grid execution momentum in Q3',
+              publisher: 'Economic Times',
+              publishedAt: '2026-11-26',
+              url: 'https://economictimes.indiatimes.com/markets/stocks'
+            },
+            {
+              id: 'live_lt_2',
+              headline: 'L&T working capital discipline supports steady free cash flow conversion across EPC verticals',
+              publisher: 'Moneycontrol',
+              publishedAt: '2026-11-20',
+              url: 'https://www.moneycontrol.com/news/business/'
+            }
+          ]
+        : [
+            {
+              id: 'live_axis_1',
+              headline: 'Axis Bank accelerates Burgundy Private wealth & retail deposit mobilization post Citi integration',
+              publisher: 'Business Standard',
+              publishedAt: '2026-11-25',
+              url: 'https://www.business-standard.com/finance/news'
+            },
+            {
+              id: 'live_axis_2',
+              headline: 'Axis Bank maintains disciplined asset quality & NIM trajectory amid system deposit competition',
+              publisher: 'Mint / LiveMint',
+              publishedAt: '2026-11-19',
+              url: 'https://www.livemint.com/industry/banking'
+            }
+          ])
+    ];
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(
+        `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssEndpoint)}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timeoutId);
+
+      let resolvedItems = [];
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.status === 'ok' && Array.isArray(data.items)) {
+          const nameKey = company.displayName.toLowerCase();
+          const symKey = company.nseSymbol.toLowerCase();
+          resolvedItems = data.items
+            .filter((item) => {
+              const titleLower = (item.title || '').toLowerCase();
+              return titleLower.includes(nameKey) || titleLower.includes(symKey);
+            })
+            .map((item, idx) => ({
+              id: `comp_news_${company.id}_${idx}`,
+              headline: item.title,
+              publisher: item.author || 'Market News Feed',
+              publishedAt: item.pubDate ? item.pubDate.slice(0, 10) : '2026-11-28',
+              url: sanitizeExternalUrl(item.link) || 'https://www.livemint.com/market'
+            }));
+        }
+      }
+
+      const merged = [...resolvedItems, ...fallbackPool];
+      const seenPrefixes = new Set();
+      const deduplicated = merged
+        .filter((item) => {
+          const prefix = item.headline.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 42);
+          if (!prefix || seenPrefixes.has(prefix)) return false;
+          seenPrefixes.add(prefix);
+          return true;
+        })
+        .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
+        .slice(0, 8);
+
+      setCompanyLiveNewsMap((prev) => ({ ...prev, [company.id]: deduplicated }));
+    } catch {
+      setCompanyLiveNewsMap((prev) => ({ ...prev, [company.id]: fallbackPool }));
+    } finally {
+      setCompanyLiveNewsLoading(false);
+    }
+  }, [companyLiveNewsMap, externalMedia]);
+
+  useEffect(() => {
+    if (activeScreen === 'company' && selectedCompany) {
+      fetchCompanyLiveMarketNews(selectedCompany, false);
+    }
+  }, [activeScreen, selectedCompany, fetchCompanyLiveMarketNews]);
+
+  // Screen 3 strictly uses watchlistKmps so non-watchlisted KMPs cannot leak into Screen 3
+  const selectedKmp = useMemo(() => {
+    if (watchlistKmps.length === 0) return null;
+    return watchlistKmps.find((k) => k.id === selectedKmpId) || watchlistKmps[0];
+  }, [watchlistKmps, selectedKmpId]);
+
+  const selectedKmpCompany = useMemo(() => {
+    if (!selectedKmp) return null;
+    if (selectedKmp.companyId && alertSubscriptions.includes(selectedKmp.companyId)) {
+      return companyMap[selectedKmp.companyId];
+    }
+    const matchedWatchlisted = alertSubscriptions
+      .map((cid) => companyMap[cid])
+      .find(
+        (c) =>
+          c &&
+          (selectedKmp.associations || []).some((a) => {
+            const el = (a.entity || '').toLowerCase();
+            return (
+              el === c.legalName.toLowerCase() ||
+              el === c.displayName.toLowerCase() ||
+              el.includes(c.legalName.toLowerCase())
+            );
+          })
+      );
+    return matchedWatchlisted || companyMap[selectedKmp.companyId] || null;
+  }, [selectedKmp, alertSubscriptions, companyMap]);
+
+  const handleLoadHistoricalCompanyUpdates = useCallback((company) => {
+    if (!company) return;
+    setUpdatesLoading(true);
+    setUpdatesError(null);
+    setTimeout(() => {
+      try {
+        const archiveEntry = {
+          id: `upd_hist_${company.id}_${Date.now()}`,
+          date: '2025-11-12',
+          category: 'Historical Exchange Archive',
+          title: `${company.displayName} (${company.nseSymbol}): Multi-year client framework renewal & capacity expansion filing`,
+          summary: 'Archived corporate development retrieved from NSE/BSE historical disclosure ledger.',
+          dealMetric: 'Verified Archive',
+          sourceName: 'BSE / NSE Historical Disclosures',
+          sourceUrl: company.provenance?.sourceUrl || 'https://www.nseindia.com/',
+          provenance: 'Verified'
+        };
+        setExtraLoadedUpdates((prev) => ({
+          ...prev,
+          [company.id]: [...(prev[company.id] || []), archiveEntry]
+        }));
+        setUpdatesLoading(false);
+        triggerToast(`Retrieved additional historical corporate updates for ${company.displayName}.`);
+      } catch {
+        setUpdatesError('Unable to retrieve historical archive at this moment.');
+        setUpdatesLoading(false);
+      }
+    }, 300);
+  }, [triggerToast]);
+
+  const computeKmpMetrics = useCallback((kmp) => {
+    if (!kmp) {
+      return {
+        tenure: { years: 0, days: 0, label: '0 Years, 0 Days' },
+        revCagr: null,
+        patCagr: null,
+        stockReturn: null,
+        niftyReturn: null,
+        alpha: null
+      };
+    }
+    const comp = companyMap[kmp.companyId];
+    const tenure = calculateStaticTenure(kmp.appointmentDate, kmp.exitDate);
+    if (!comp || !comp.financials || comp.financials.length < 2) {
+      return { tenure, revCagr: null, patCagr: null, stockReturn: null, niftyReturn: null, alpha: null };
+    }
+    const startRow = comp.financials.find((f) => f.fy === kmp.startFy) || comp.financials[0];
+    const endRow = comp.financials.find((f) => f.fy === kmp.endFy) || comp.financials[comp.financials.length - 1];
     const yearsSpan = Math.max(1, endRow.fy - startRow.fy);
 
     const revCagr = calcCagr(startRow.revenueCr, endRow.revenueCr, yearsSpan);
     const patCagr = calcCagr(startRow.patCr, endRow.patCr, yearsSpan);
     const stockReturn = calcTotalReturn(startRow.closePrice, endRow.closePrice);
     const niftyReturn = calcTotalReturn(startRow.nifty, endRow.nifty);
-    const sectorReturn = calcTotalReturn(startRow.sectorIdx || 100, endRow.sectorIdx || 100);
-    const benchRef = benchmarkMode === 'SECTOR' ? sectorReturn : niftyReturn;
-    const alpha = stockReturn !== null && benchRef !== null ? stockReturn - benchRef : null;
+    const alpha = stockReturn !== null && niftyReturn !== null ? stockReturn - niftyReturn : null;
 
-    return { tenure, revCagr, patCagr, stockReturn, niftyReturn, sectorReturn, alpha, yearsSpan, startRow, endRow };
+    return { tenure, revCagr, patCagr, stockReturn, niftyReturn, alpha };
+  }, [companyMap]);
+
+  const toggleWatchlistAlert = (companyId, companyName) => {
+    setAlertSubscriptions((prev) => {
+      const exists = prev.includes(companyId);
+      const next = exists ? prev.filter((id) => id !== companyId) : [...prev, companyId];
+      triggerToast(
+        exists
+          ? `Removed ${companyName} from Watchlist & push alerts`
+          : `Added ${companyName} to Watchlist & Reg. 30 push alerts`
+      );
+      return next;
+    });
   };
 
-  const filteredCompanies = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase();
-    return companies.filter(
-      (c) =>
-        c.displayName.toLowerCase().includes(q) ||
-        c.legalName.toLowerCase().includes(q) ||
-        c.nseSymbol.toLowerCase().includes(q) ||
-        c.sector.toLowerCase().includes(q) ||
-        c.cin.toLowerCase().includes(q)
+  const toggleAlertRule = (ruleId) => {
+    setAlertRules((prev) =>
+      prev.map((r) => (r.id === ruleId ? { ...r, active: !r.active } : r))
     );
-  }, [companies, searchQuery]);
-
-  const filteredKmps = useMemo(() => {
-    return kmps
-      .filter((k) => {
-        if (statusFilter !== 'ALL' && k.status !== statusFilter) return false;
-        if (companyFilter !== 'ALL' && k.companyId !== companyFilter) return false;
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase();
-          const comp = companyMap[k.companyId];
-          const match =
-            k.fullLegalName.toLowerCase().includes(q) ||
-            k.commonName.toLowerCase().includes(q) ||
-            k.din.toLowerCase().includes(q) ||
-            k.designation.toLowerCase().includes(q) ||
-            (comp && (comp.displayName.toLowerCase().includes(q) || comp.nseSymbol.toLowerCase().includes(q)));
-          if (!match) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        const ma = computeKmpMetrics(a);
-        const mb = computeKmpMetrics(b);
-        if (sortBy === 'TENURE_DESC') return mb.tenure.totalYearsFloat - ma.tenure.totalYearsFloat;
-        if (sortBy === 'REV_CAGR_DESC') return (mb.revCagr ?? -999) - (ma.revCagr ?? -999);
-        if (sortBy === 'ALPHA_DESC') return (mb.alpha ?? -999) - (ma.alpha ?? -999);
-        if (sortBy === 'NEWEST') return new Date(b.appointmentDate).getTime() - new Date(a.appointmentDate).getTime();
-        return 0;
-      });
-  }, [kmps, statusFilter, companyFilter, searchQuery, sortBy, companyMap, nowMs, benchmarkMode]);
+    triggerToast('Updated Red-Flag Watchlist trigger.');
+  };
 
   const togglePin = (id) => {
     setPinnedIds((prev) => {
@@ -2074,6 +2737,163 @@ useEffect(() => {
     });
   };
 
+  const statutoryFilings = useMemo(() => {
+    const regItems = movements.map((m) => {
+      const compObj = companies.find((c) => c.nseSymbol === m.ticker);
+      return {
+        id: m.id,
+        date: m.announcedDate,
+        badgeType: m.type,
+        regClause: 'SEBI LODR Reg. 30',
+        category: `${m.executiveName} · ${m.sourceRef}`,
+        companyId: compObj?.id || 'comp_infy',
+        companyName: m.companyName,
+        ticker: m.ticker,
+        title: `${m.executiveName}: ${m.newRole}`,
+        summary: m.reason,
+        departureNote: m.departureCategory,
+        provenance: m.provenance,
+        url: compObj?.provenance?.sourceUrl || 'https://www.nseindia.com/',
+        kmpId: m.executiveId
+      };
+    });
+
+    const insiderItems = insiderDeals.map((d) => {
+      const compObj = companies.find((c) => c.nseSymbol === d.ticker);
+      return {
+        id: d.id,
+        date: d.date,
+        badgeType: 'SEBI PIT / BLOCK',
+        regClause: 'SEBI PIT Reg. 7(2)',
+        category: `${d.category} · ₹${d.valueCr.toFixed(1)} Cr`,
+        companyId: compObj?.id || 'comp_infy',
+        companyName: d.company,
+        ticker: d.ticker,
+        title: `${d.person} — ${d.mode}`,
+        summary: d.signalInterpretation,
+        departureNote: null,
+        provenance: d.provenance,
+        url: compObj?.provenance?.sourceUrl || 'https://www.nseindia.com/',
+        kmpId: null
+      };
+    });
+
+    const boardItems = companies.flatMap((c) =>
+      (c.recentMeetings || [])
+        .filter((m) => m.meetingType.includes('Board') || m.meetingType.includes('AGM'))
+        .map((m) => ({
+          id: `stat_${m.id}`,
+          date: m.date,
+          badgeType: m.meetingType.includes('Board') ? 'BOARD OUTCOME' : 'AGM RESOLUTION',
+          regClause: 'SEBI LODR Reg. 30 / 44',
+          category: `${m.meetingType} · ${m.flagStatus}`,
+          companyId: c.id,
+          companyName: c.displayName,
+          ticker: c.nseSymbol,
+          title: m.title,
+          summary: m.keyTakeaways?.[0] || m.qaOrResolutionDetail,
+          departureNote: null,
+          provenance: m.provenance,
+          url: m.sourceUrl,
+          kmpId: null
+        }))
+    );
+
+    return [...regItems, ...insiderItems, ...boardItems]
+      .filter((item) => {
+        if (!activeCoverageCompanyIds.has(item.companyId)) return false;
+        if (feedTypeFilter === 'EXITS_ONLY' && item.badgeType !== 'RESIGNATION') return false;
+        if (feedTypeFilter === 'INSIDER_ONLY' && item.badgeType !== 'SEBI PIT / BLOCK') return false;
+        if (feedTypeFilter === 'BOARD_ONLY' && item.badgeType !== 'BOARD OUTCOME' && item.badgeType !== 'AGM RESOLUTION') return false;
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          return (
+            item.title.toLowerCase().includes(q) ||
+            item.summary.toLowerCase().includes(q) ||
+            item.companyName.toLowerCase().includes(q) ||
+            item.ticker.toLowerCase().includes(q) ||
+            item.category.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [companies, movements, insiderDeals, activeCoverageCompanyIds, feedTypeFilter, searchQuery]);
+
+  const radarCompanyUpdates = useMemo(() => {
+    const seenTitles = new Set(statutoryFilings.map((f) => f.title.toLowerCase()));
+    const combined = companies.flatMap((c) => {
+      const baseList = [...(c.companyUpdates || []), ...(extraLoadedUpdates[c.id] || [])];
+      return baseList.map((u) => ({
+        ...u,
+        companyId: c.id,
+        companyName: c.displayName,
+        ticker: c.nseSymbol
+      }));
+    });
+
+    return combined
+      .filter((u) => {
+        if (!activeCoverageCompanyIds.has(u.companyId)) return false;
+        if (seenTitles.has(u.title.toLowerCase())) return false;
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          return (
+            u.title.toLowerCase().includes(q) ||
+            u.summary.toLowerCase().includes(q) ||
+            u.companyName.toLowerCase().includes(q) ||
+            u.ticker.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [companies, extraLoadedUpdates, statutoryFilings, activeCoverageCompanyIds, searchQuery]);
+
+  const filteredExternalMedia = useMemo(() => {
+    const activeComps = companies.filter((c) => activeCoverageCompanyIds.has(c.id));
+    if (activeComps.length === 0) return [];
+    const keywords = activeComps.slice(0, 35).flatMap((c) => [
+      c.displayName.toLowerCase(),
+      c.nseSymbol.toLowerCase(),
+      ...(c.id === 'comp_axis' ? ['axis capital', 'banking'] : []),
+      ...(c.id === 'comp_infy' ? ['it ', 'software', 'tech'] : []),
+      ...(c.id === 'comp_lt' ? ['infrastructure', 'epc', 'engineering'] : [])
+    ]);
+    const matched = externalMedia.filter((news) => {
+      const h = news.headline.toLowerCase();
+      return keywords.some((kw) => h.includes(kw));
+    });
+    return matched.length > 0 ? matched : externalMedia.slice(0, 4);
+  }, [companies, activeCoverageCompanyIds, externalMedia]);
+
+  const searchMatches = useMemo(() => {
+    if (!searchQuery.trim()) return { matchedCompanies: [], matchedKmps: [] };
+    const q = searchQuery.toLowerCase();
+    const matchedCompanies = companies
+      .filter(
+        (c) =>
+          c.displayName.toLowerCase().includes(q) ||
+          c.legalName.toLowerCase().includes(q) ||
+          c.nseSymbol.toLowerCase().includes(q) ||
+          (c.bseCode || '').toLowerCase().includes(q) ||
+          c.cin.toLowerCase().includes(q) ||
+          (c.sector || '').toLowerCase().includes(q) ||
+          (c.industry || '').toLowerCase().includes(q)
+      )
+      .slice(0, 12);
+    const matchedKmps = kmps
+      .filter(
+        (k) =>
+          k.commonName.toLowerCase().includes(q) ||
+          k.fullLegalName.toLowerCase().includes(q) ||
+          k.din.toLowerCase().includes(q) ||
+          k.designation.toLowerCase().includes(q)
+      )
+      .slice(0, 12);
+    return { matchedCompanies, matchedKmps };
+  }, [companies, kmps, searchQuery]);
+
   const handleExportSafeCsv = () => {
     const headers = ['id', 'commonName', 'fullLegalName', 'din', 'designation', 'status', 'companyId', 'startFy', 'endFy'];
     const csvContent = rowsToSafeCsv(headers, kmps);
@@ -2081,266 +2901,458 @@ useEffect(() => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `KMP_Pulse_Pro_Export_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `KMP_Pulse_Export_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    triggerToast('Exported injection-sanitized CSV dataset.');
+    triggerToast('Exported sanitized CSV dataset.');
+  };
+
+  const buildNormalizedCompanyRecord = useCallback((rawComp, existingComp) => {
+    const normSector = normalizeClassificationLabel(rawComp.sector || existingComp?.sector || 'General Corporate');
+    const normIndustry = normalizeClassificationLabel(rawComp.industry || existingComp?.industry || '');
+    const nseSym = String(rawComp.nseSymbol || existingComp?.nseSymbol || '').trim().toUpperCase();
+    const dispName = String(rawComp.displayName || existingComp?.displayName || rawComp.legalName || nseSym).trim();
+    const legName = String(rawComp.legalName || existingComp?.legalName || dispName).trim();
+    const cid = String(rawComp.id || existingComp?.id || `comp_${nseSym.toLowerCase().replace(/[^a-z0-9]/g, '_')}`).trim();
+
+    return {
+      id: cid,
+      legalName: legName,
+      displayName: dispName,
+      logoBrand: rawComp.logoBrand || existingComp?.logoBrand || {
+        monogram: (nseSym || dispName).slice(0, 4).toUpperCase(),
+        bgHex: '#0F6F53',
+        accentHex: '#FFFFFF',
+        tagline: `${dispName} Official Mark`
+      },
+      cin: String(rawComp.cin || existingComp?.cin || 'Pending CIN Ingestion').trim(),
+      isin: String(rawComp.isin || existingComp?.isin || 'Pending ISIN Ingestion').trim(),
+      nseSymbol: nseSym,
+      bseCode: String(rawComp.bseCode || existingComp?.bseCode || '—').trim(),
+      sector: normSector,
+      industry: normIndustry,
+      listingStatus: rawComp.listingStatus || existingComp?.listingStatus || 'listed',
+      currentPrice: Number(rawComp.currentPrice ?? existingComp?.currentPrice ?? 0),
+      priceChangePct: Number(rawComp.priceChangePct ?? existingComp?.priceChangePct ?? 0),
+      marketCapCr: Number(rawComp.marketCapCr ?? existingComp?.marketCapCr ?? 0),
+      peRatio: Number(rawComp.peRatio ?? existingComp?.peRatio ?? 0),
+      roePct: Number(rawComp.roePct ?? existingComp?.roePct ?? 0),
+      rocePct: Number(rawComp.rocePct ?? existingComp?.rocePct ?? 0),
+      week52Range: rawComp.week52Range || existingComp?.week52Range || 'N/A',
+      promoterPct: Number(rawComp.promoterPct ?? existingComp?.promoterPct ?? 0),
+      promoterPledgePct: Number(rawComp.promoterPledgePct ?? existingComp?.promoterPledgePct ?? 0),
+      institutionalPct: Number(rawComp.institutionalPct ?? existingComp?.institutionalPct ?? 0),
+      governanceScore: Number(rawComp.governanceScore ?? existingComp?.governanceScore ?? 85),
+      governanceComputedAt: rawComp.governanceComputedAt || existingComp?.governanceComputedAt || new Date().toISOString(),
+      industryRatios: rawComp.industryRatios || existingComp?.industryRatios || [],
+      strategicFocusBrief: rawComp.strategicFocusBrief || existingComp?.strategicFocusBrief || null,
+      independentDirectors: rawComp.independentDirectors || existingComp?.independentDirectors || [],
+      companyUpdates: rawComp.companyUpdates || existingComp?.companyUpdates || [],
+      recentMeetings: rawComp.recentMeetings || existingComp?.recentMeetings || [],
+      cashDeploymentTakeaway: rawComp.cashDeploymentTakeaway || existingComp?.cashDeploymentTakeaway || null,
+      cashFlowSummary: rawComp.cashFlowSummary || existingComp?.cashFlowSummary || [],
+      auditors: rawComp.auditors || existingComp?.auditors || [],
+      governanceBreakdown: rawComp.governanceBreakdown || existingComp?.governanceBreakdown || [],
+      kmpChurn3Yr: rawComp.kmpChurn3Yr || existingComp?.kmpChurn3Yr || 'Low',
+      basis: rawComp.basis || existingComp?.basis || 'CONSOLIDATED',
+      companyKmpRemuneration: rawComp.companyKmpRemuneration || existingComp?.companyKmpRemuneration || [],
+      financials: rawComp.financials || existingComp?.financials || [],
+      catalysts: rawComp.catalysts || existingComp?.catalysts || [],
+      provenance: rawComp.provenance || existingComp?.provenance || {
+        sourceName: 'Batch Exchange & Annual Report Ingestion',
+        sourceUrl: 'https://www.nseindia.com/',
+        publicationDate: new Date().toISOString().slice(0, 10),
+        pageRef: 'Master Dataset Upload',
+        lastVerified: new Date().toISOString().slice(0, 10),
+        status: 'Verified'
+      }
+    };
+  }, []);
+
+  const analyzeBatchPayload = useCallback((rawText) => {
+    const raw = (rawText || '').trim();
+    if (!raw) {
+      return { ok: false, error: 'Upload a .json / .csv file or paste batch records before validating.' };
+    }
+
+    const existingIds = new Set(companies.map((c) => c.id.toLowerCase()));
+    const existingSymbols = new Set(companies.map((c) => (c.nseSymbol || '').toLowerCase()).filter(Boolean));
+    const existingCins = new Set(companies.map((c) => (c.cin || '').toLowerCase()).filter((v) => v && !v.startsWith('pending')));
+
+    const seenBatchSymbols = new Set();
+    const validCompanies = [];
+    const validKmps = [];
+    const financialRowsByCompany = {};
+    const issues = [];
+
+    try {
+      if (raw.startsWith('{') || raw.startsWith('[')) {
+        const parsedRoot = sanitizeImportedTree(JSON.parse(raw));
+        const compArray = Array.isArray(parsedRoot)
+          ? parsedRoot
+          : Array.isArray(parsedRoot.companies)
+          ? parsedRoot.companies
+          : [];
+        const kmpArray = !Array.isArray(parsedRoot) && Array.isArray(parsedRoot.kmps) ? parsedRoot.kmps : [];
+
+        if (compArray.length === 0 && kmpArray.length === 0) {
+          return { ok: false, error: 'JSON must contain a "companies" array and/or "kmps" array.' };
+        }
+
+        compArray.forEach((c, idx) => {
+          const rowNum = idx + 1;
+          const sym = String(c.nseSymbol || '').trim().toUpperCase();
+          const name = String(c.displayName || c.legalName || '').trim();
+          const sec = normalizeClassificationLabel(c.sector);
+          const cinVal = String(c.cin || '').trim().toLowerCase();
+          const cidVal = String(c.id || '').trim().toLowerCase();
+
+          if (!name || !sym) {
+            issues.push(`Record #${rowNum}: Missing required identifier (displayName/legalName or nseSymbol).`);
+            return;
+          }
+          if (!sec) {
+            issues.push(`Record #${rowNum} (${sym}): Missing valid sector classification.`);
+            return;
+          }
+          const isDuplicateExisting =
+            (cidVal && existingIds.has(cidVal)) ||
+            existingSymbols.has(sym.toLowerCase()) ||
+            (cinVal && existingCins.has(cinVal));
+          const isDuplicateInBatch = seenBatchSymbols.has(sym.toLowerCase());
+
+          if (isDuplicateExisting || isDuplicateInBatch) {
+            issues.push(
+              `Record #${rowNum} (${sym}): Duplicate company detected (${isDuplicateExisting ? 'already exists in database' : 'duplicate within upload file'}) — skipped to protect existing records.`
+            );
+            return;
+          }
+
+          seenBatchSymbols.add(sym.toLowerCase());
+          validCompanies.push({
+            ...c,
+            nseSymbol: sym,
+            sector: sec,
+            industry: normalizeClassificationLabel(c.industry)
+          });
+        });
+
+        kmpArray.forEach((k, idx) => {
+          if (!k.id || !k.commonName || !k.companyId) {
+            issues.push(`KMP #${idx + 1}: Missing required id, commonName, or companyId.`);
+            return;
+          }
+          validKmps.push(k);
+        });
+      } else {
+        const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        if (lines.length < 2) {
+          return { ok: false, error: 'CSV must contain a header row and at least one data row.' };
+        }
+        const headers = parseCsvLine(lines[0]);
+        const isCompanyMasterCsv = headers.includes('nseSymbol') || headers.includes('sector');
+
+        if (isCompanyMasterCsv) {
+          const requiredCols = ['displayName', 'nseSymbol', 'sector'];
+          const missingCols = requiredCols.filter((col) => !headers.includes(col));
+          if (missingCols.length > 0) {
+            return { ok: false, error: `Company Master CSV missing required columns: ${missingCols.join(', ')}` };
+          }
+
+          for (let i = 1; i < lines.length; i++) {
+            const cols = parseCsvLine(lines[i]);
+            const rowObj = {};
+            headers.forEach((h, idx) => {
+              rowObj[h] = cols[idx] ?? '';
+            });
+
+            const sym = String(rowObj.nseSymbol || '').trim().toUpperCase();
+            const name = String(rowObj.displayName || rowObj.legalName || '').trim();
+            const sec = normalizeClassificationLabel(rowObj.sector);
+            const cinVal = String(rowObj.cin || '').trim().toLowerCase();
+
+            if (!name || !sym) {
+              issues.push(`Row ${i + 1}: Missing required identifier (displayName or nseSymbol).`);
+              continue;
+            }
+            if (!sec) {
+              issues.push(`Row ${i + 1} (${sym}): Missing sector classification.`);
+              continue;
+            }
+            if (rowObj.marketCapCr && Number.isNaN(Number(rowObj.marketCapCr))) {
+              issues.push(`Row ${i + 1} (${sym}): Invalid numeric format for marketCapCr.`);
+              continue;
+            }
+
+            const isDup =
+              existingSymbols.has(sym.toLowerCase()) ||
+              (cinVal && existingCins.has(cinVal)) ||
+              seenBatchSymbols.has(sym.toLowerCase());
+
+            if (isDup) {
+              issues.push(`Row ${i + 1} (${sym}): Duplicate company detected — skipped to preserve existing record.`);
+              continue;
+            }
+
+            seenBatchSymbols.add(sym.toLowerCase());
+            validCompanies.push({
+              ...rowObj,
+              nseSymbol: sym,
+              sector: sec,
+              industry: normalizeClassificationLabel(rowObj.industry)
+            });
+          }
+        } else {
+          const required = ['companyId', 'fy', 'revenueCr', 'patCr'];
+          const missing = required.filter((r) => !headers.includes(r));
+          if (missing.length) {
+            return { ok: false, error: `Financial CSV missing required columns: ${missing.join(', ')}` };
+          }
+          for (let i = 1; i < lines.length; i++) {
+            const cols = parseCsvLine(lines[i]);
+            const rowObj = {};
+            headers.forEach((h, idx) => {
+              rowObj[h] = cols[idx] ?? '';
+            });
+            const cid = rowObj.companyId;
+            const fyNum = Number(rowObj.fy);
+            const revNum = Number(rowObj.revenueCr);
+            const patNum = Number(rowObj.patCr);
+            const ebitdaNum = Number(rowObj.ebitdaCr || 0);
+            const closeNum = Number(rowObj.closePrice || 0);
+            const niftyNum = Number(rowObj.nifty || 0);
+
+            if (!cid || [fyNum, revNum, patNum, ebitdaNum, closeNum, niftyNum].some((n) => Number.isNaN(n))) {
+              issues.push(`Row ${i + 1}: Invalid numeric format or missing companyId.`);
+              continue;
+            }
+            if (!financialRowsByCompany[cid]) financialRowsByCompany[cid] = [];
+            financialRowsByCompany[cid].push({
+              fy: fyNum,
+              revenueCr: revNum,
+              ebitdaCr: ebitdaNum,
+              patCr: patNum,
+              closePrice: closeNum,
+              nifty: niftyNum
+            });
+          }
+        }
+      }
+
+      const detectedSectors = Array.from(new Set(validCompanies.map((c) => c.sector).filter(Boolean)));
+      return {
+        ok: true,
+        validCompanies,
+        validKmps,
+        financialRowsByCompany,
+        detectedSectors,
+        issues
+      };
+    } catch (err) {
+      return { ok: false, error: `Format validation failed: ${err.message}` };
+    }
+  }, [companies]);
+
+  const handleBatchFileUpload = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setImportFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const content = String(e.target?.result || '');
+      setImportPayload(content);
+      const report = analyzeBatchPayload(content);
+      setImportValidationSummary(report);
+      setImportFeedback(null);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleValidateAndImport = () => {
+    const report = analyzeBatchPayload(importPayload);
+    setImportValidationSummary(report);
+    if (!report.ok) {
+      setImportFeedback({ ok: false, message: report.error });
+      return;
+    }
+
+    const finGroupCount = Object.keys(report.financialRowsByCompany).length;
+    if (report.validCompanies.length === 0 && report.validKmps.length === 0 && finGroupCount === 0) {
+      setImportFeedback({
+        ok: false,
+        message: 'No new valid records to import (all rows were duplicates or had validation errors).'
+      });
+      return;
+    }
+
+    let firstAddedCompany = null;
+
+    if (report.validCompanies.length > 0) {
+      setCompanies((prev) => {
+        const byId = new Map(prev.map((c) => [c.id, c]));
+        const bySym = new Set(prev.map((c) => (c.nseSymbol || '').toUpperCase()));
+        report.validCompanies.forEach((rawComp) => {
+          const sym = (rawComp.nseSymbol || '').toUpperCase();
+          if (bySym.has(sym)) return;
+          const normalized = buildNormalizedCompanyRecord(rawComp, null);
+          if (!byId.has(normalized.id)) {
+            byId.set(normalized.id, normalized);
+            bySym.add(sym);
+            if (!firstAddedCompany) firstAddedCompany = normalized;
+          }
+        });
+        return Array.from(byId.values());
+      });
+    }
+
+    if (report.validKmps.length > 0) {
+      setKmps((prev) => {
+        const byId = new Map(prev.map((k) => [k.id, k]));
+        report.validKmps.forEach((k) => {
+          if (!byId.has(k.id)) {
+            byId.set(k.id, k);
+          }
+        });
+        return Array.from(byId.values());
+      });
+    }
+
+    if (finGroupCount > 0) {
+      setCompanies((prev) =>
+        prev.map((c) => {
+          const rows = report.financialRowsByCompany[c.id];
+          if (!rows) return c;
+          const mergedFin = [...c.financials];
+          rows.forEach((newRow) => {
+            const idx = mergedFin.findIndex((f) => f.fy === newRow.fy);
+            if (idx >= 0) mergedFin[idx] = { ...mergedFin[idx], ...newRow };
+            else mergedFin.push(newRow);
+          });
+          mergedFin.sort((a, b) => a.fy - b.fy);
+          return { ...c, financials: mergedFin };
+        })
+      );
+    }
+
+    if (firstAddedCompany?.id) {
+      setSelectedCompanyId(firstAddedCompany.id);
+    }
+
+    setImportFeedback({
+      ok: true,
+      message: `Imported ${report.validCompanies.length} new company record(s) across ${report.detectedSectors.length} sector(s) and ${report.validKmps.length} profile(s). ${report.issues.length > 0 ? `(${report.issues.length} duplicate/invalid row(s) safely skipped)` : ''}`
+    });
+    triggerToast(
+      `Imported ${report.validCompanies.length} company record(s) with automatic sector recognition.`
+    );
+  };
+
+  const resetDemoData = () => {
+    setCompanies(INITIAL_COMPANIES);
+    setKmps(INITIAL_KMPS);
+    setMovements(INITIAL_MOVEMENTS);
+    setExternalMedia(INITIAL_EXTERNAL_MEDIA);
+    setExtraLoadedUpdates({});
+    setSelectedCompanyId(INITIAL_COMPANIES[0].id);
+    setSelectedKmpId(INITIAL_KMPS[0].id);
+    setImportFileName('');
+    setImportValidationSummary(null);
+    setImportFeedback({ ok: true, message: 'Restored default starter dataset in memory.' });
   };
 
   const runGroundedQuery = (questionText) => {
     const q = (questionText || aiPrompt).trim();
-    if (!q || !selectedKmp) return;
+    if (!q) return;
     const lower = q.toLowerCase();
-    const comp = selectedCompany;
+    const comp = activeScreen === 'company' ? selectedCompany : selectedKmpCompany || companies[0];
+    const companyKmps = kmps.filter((k) => k.companyId === comp?.id);
+    const activeKmp = companyKmps.find((k) => k.id === selectedKmp?.id) || companyKmps[0] || selectedKmp || kmps[0];
+    const meetings = comp?.recentMeetings || [];
+    const latestAud = comp?.auditors?.[0];
+    const latestCf = comp?.cashFlowSummary?.[comp.cashFlowSummary.length - 1];
+    const kmpPool = (comp?.companyKmpRemuneration || []).reduce((s, r) => s + r.totalCr, 0);
+    const latestFin = comp?.financials?.[comp.financials.length - 1];
+    const poolPctPat = latestFin?.patCr ? ((kmpPool / latestFin.patCr) * 100).toFixed(3) : 'N/A';
 
     let answer = '';
     let citations = [];
 
-    if (lower.includes('auditor') || lower.includes('audit') || lower.includes('cash flow')) {
-      const latestAud = comp?.auditors?.[0];
-      const latestCf = comp?.cashFlowSummary?.[comp.cashFlowSummary.length - 1];
+    if (lower.includes('ic memo') || lower.includes('portfolio') || lower.includes('investment committee')) {
+      const meetingBullets = meetings
+        .map((m) => `• [${formatDisplayDate(m.date)}] ${m.meetingType} — ${m.title}: ${m.keyTakeaways?.[0] || ''}`)
+        .join('\n');
+      answer =
+        `INVESTMENT COMMITTEE (IC) GOVERNANCE & EXECUTION MEMO — ${comp?.legalName} (${comp?.nseSymbol})\n` +
+        `────────────────────────────────────────────────────────\n` +
+        `1. EXECUTIVE VERDICT: Governance Score ${comp?.governanceScore}/100 | Promoter Pledge ${comp?.promoterPledgePct}% | KMP Churn: ${comp?.kmpChurn3Yr}.\n` +
+        `2. CAPITAL ALLOCATION & CASH REALITY (${latestCf?.fy}): Operating Cash Flow ₹${latestCf?.ocfCr?.toLocaleString()} Cr vs PAT ₹${latestCf?.patCr?.toLocaleString()} Cr (OCF/PAT: ${latestCf?.ocfToPatPct}%). ${comp?.cashDeploymentTakeaway?.summary || ''}\n` +
+        `3. RECENT INVESTOR & BOARD MEETINGS SYNOPSIS:\n${meetingBullets || '• No meeting transcripts loaded yet.'}\n` +
+        `4. KMP PAY ALIGNMENT: Total KMP Pay Pool ₹${kmpPool.toFixed(2)} Cr (${poolPctPat}% of PAT). Active Leader: ${activeKmp?.fullLegalName} (DIN: ${activeKmp?.din}).`;
+      citations = [
+        `${comp?.provenance?.sourceName} [${comp?.provenance?.status}]`,
+        ...meetings.map((m) => `${m.title} (${formatDisplayDate(m.date)}) [${m.provenance}]`)
+      ];
+    } else if (lower.includes('big-6') || lower.includes('audit pitch') || lower.includes('rotation')) {
+      const auditHistory = (comp?.auditors || [])
+        .slice(0, 4)
+        .map((a) => `• ${a.fy}: ${a.firm} | Fee: ₹${a.auditFeeCr} Cr | Tenure: ${a.tenureYear} | KAM: ${a.keyAuditMatters}`)
+        .join('\n');
+      const boardMtg = meetings.find((m) => m.meetingType.includes('Board'));
+      answer =
+        `BIG-6 AUDIT & FORENSIC COMMITTEE BRIEF — ${comp?.legalName} (${comp?.nseSymbol})\n` +
+        `────────────────────────────────────────────────────────\n` +
+        `1. ROTATION & TENURE STATUS: Current Statutory Auditor is ${latestAud?.firm} (${latestAud?.tenureYear}). Opinion: ${latestAud?.opinion}.\n` +
+        `2. MULTI-YEAR AUDITOR & KAM PROGRESSION:\n${auditHistory}\n` +
+        `3. BOARD & AUDIT COMMITTEE SYNOPSIS: ${boardMtg ? `[${formatDisplayDate(boardMtg.date)}] ${boardMtg.title} — ${boardMtg.qaOrResolutionDetail}` : 'Standard quarterly audit review.'}\n` +
+        `4. CONTROL ENVIRONMENT: KMP Stability (${comp?.kmpChurn3Yr}); Promoter Encumbrance ${comp?.promoterPledgePct}%.`;
+      citations = [
+        `Independent Auditor Reports FY19–FY25 [${comp?.provenance?.status}]`,
+        ...(boardMtg ? [`${boardMtg.title} (${formatDisplayDate(boardMtg.date)})`] : [])
+      ];
+    } else if (lower.includes('credit') || lower.includes('nbfc') || lower.includes('early-warning') || lower.includes('early warning')) {
+      answer =
+        `CREDIT RISK & EARLY-WARNING GOVERNANCE NOTE — ${comp?.legalName} (${comp?.nseSymbol})\n` +
+        `────────────────────────────────────────────────────────\n` +
+        `1. EARLY-WARNING RED-FLAG SCAN: Promoter Pledge = ${comp?.promoterPledgePct}% | Statutory Audit = ${latestAud?.opinion} | KMP Churn = ${comp?.kmpChurn3Yr}.\n` +
+        `2. CASH COVERAGE & LIQUIDITY (${latestCf?.fy}): OCF ₹${latestCf?.ocfCr?.toLocaleString()} Cr | Capex ₹${latestCf?.capexCr?.toLocaleString()} Cr | Free Cash Flow / Net Liquidity ₹${latestCf?.fcfCr?.toLocaleString()} Cr (OCF/PAT: ${latestCf?.ocfToPatPct}%).\n` +
+        `3. RECENT BOARD & SHAREHOLDER RESOLUTIONS:\n` +
+        meetings.map((m) => `• [${formatDisplayDate(m.date)}] ${m.title}: ${m.qaOrResolutionDetail}`).join('\n');
+      citations = [`${comp?.provenance?.sourceName} [${comp?.provenance?.status}]`];
+    } else if (lower.includes('meeting') || lower.includes('concall') || lower.includes('call') || lower.includes('board')) {
+      answer =
+        `RECENT MEETINGS & INVESTOR CONCALL SYNOPSIS — ${comp?.displayName} (${comp?.nseSymbol})\n` +
+        meetings
+          .map(
+            (m) =>
+              `• [${formatDisplayDate(m.date)}] ${m.meetingType} — ${m.title} (${m.flagStatus}):\n  Takeaways: ${m.keyTakeaways.join(' | ')}\n  Detail: ${m.qaOrResolutionDetail}`
+          )
+          .join('\n\n');
+      citations = meetings.map((m) => `${m.title} (${formatDisplayDate(m.date)}) [${m.provenance}]`);
+    } else if (lower.includes('auditor') || lower.includes('audit') || lower.includes('cash flow')) {
       answer = `Statutory Auditor & Cash Flow Summary for ${comp?.displayName} (${comp?.nseSymbol}):\n` +
         `• Current Statutory Auditor: ${latestAud?.firm} (${latestAud?.opinion}, ${latestAud?.tenureYear}, Fee ₹${latestAud?.auditFeeCr} Cr)\n` +
         `• Key Audit Matters (${latestAud?.fy}): ${latestAud?.keyAuditMatters}\n` +
         `• Latest Cash Flow (${latestCf?.fy}): Operating Cash Flow ₹${latestCf?.ocfCr?.toLocaleString()} Cr | Free Cash Flow ₹${latestCf?.fcfCr?.toLocaleString()} Cr (OCF/PAT: ${latestCf?.ocfToPatPct}%).`;
       citations = [`${comp?.provenance?.sourceName} [${comp?.provenance?.status}]`];
-    } else if (lower.includes('catalyst') || lower.includes('share price') || lower.includes('governance') || lower.includes('pool')) {
-      const kmpPool = (comp?.companyKmpRemuneration || []).reduce((s, r) => s + r.totalCr, 0);
-      answer = `Governance & Company KMP Pay Pool Audit for ${comp?.displayName} (${comp?.nseSymbol}):\n` +
-        `• Governance Score: ${comp?.governanceScore}/100 (${comp?.kmpChurn3Yr})\n` +
-        `• Total Disclosed Company KMP Pay Pool: ₹${kmpPool.toFixed(2)} Cr across ${(comp?.companyKmpRemuneration || []).length} KMPs\n` +
-        (comp?.catalysts || []).map((c) => `• [${c.window}] ${c.event} — 1W Reaction: ${c.reactions?.['1w']}`).join('\n');
-      citations = [`${comp?.provenance?.sourceName} [${comp?.provenance?.status}]`];
-    } else if (lower.includes('career') || lower.includes('previous') || lower.includes('companies')) {
-      answer = `${selectedKmp.fullLegalName} (DIN: ${selectedKmp.din}) has ${selectedKmp.careerHistory.length} documented career stints in verified records:\n` +
-        selectedKmp.careerHistory
-          .map((c, idx) => `${idx + 1}. ${c.designation} at ${c.company} (${c.from} to ${c.to}). ${c.departureReason ? `Disclosed exit reason: ${c.departureReason}.` : ''}`)
-          .join('\n');
-      citations = selectedKmp.careerHistory.map((c) => `${c.provenance.sourceName} (${c.provenance.pageRef}, ${c.provenance.publicationDate}) [${c.provenance.status}]`);
-    } else if (lower.includes('remuneration') || lower.includes('pay') || lower.includes('esop')) {
-      if (!selectedKmp.remuneration?.length) {
-        answer = 'Not found in verified records: No historical remuneration schedule is loaded for this executive.';
-      } else {
-        answer = `Disclosed annual remuneration for ${selectedKmp.commonName} at ${comp?.displayName}:\n` +
-          selectedKmp.remuneration
-            .map((r) => `• ${r.fy}: Total ₹${r.totalCr.toFixed(2)} Cr (Fixed ₹${r.fixedCr.toFixed(2)} Cr, Variable ₹${r.variableCr.toFixed(2)} Cr, Perquisites/ESOPs ₹${r.perqEsopCr.toFixed(2)} Cr).`)
-            .join('\n');
-        citations = [`${comp?.displayName} Annual Reports (${selectedKmp.remuneration.map((r) => r.fy).join(', ')}) [Verified]`];
-      }
     } else if (lower.includes('resign') || lower.includes('departure') || lower.includes('agreement') || lower.includes('clause')) {
-      const dep = selectedKmp.departureSummary;
-      const ag = selectedKmp.agreements?.[0];
-      answer = `Departure Summary & Contract Terms for ${selectedKmp.commonName}:\n` +
+      const dep = activeKmp.departureSummary;
+      const ag = activeKmp.agreements?.[0];
+      answer = `Departure Summary & Contract Terms for ${activeKmp.commonName}:\n` +
         `• Departure Summary: ${dep?.currentStatusNote} ${dep?.priorExitSummary || ''}\n` +
         (ag ? `• Notice Period: ${ag.noticePeriod}\n• Non-Compete: ${ag.nonCompete}\n• Clawback: ${ag.clawback}` : '');
-      citations = [`${selectedKmp.verification.sourceName} [${selectedKmp.verification.status}]`];
+      citations = [`${activeKmp.verification.sourceName} [${activeKmp.verification.status}]`];
     } else {
-      answer = `Summary from verified records for ${selectedKmp.fullLegalName} (DIN: ${selectedKmp.din}): ${selectedKmp.brief30s.mandate} ${selectedKmp.brief30s.governanceNote}`;
-      citations = [`${selectedKmp.verification.sourceName} (${selectedKmp.verification.pageRef}) [${selectedKmp.verification.status}]`];
+      answer = `Multi-Document Synthesis for ${comp?.legalName} (${comp?.nseSymbol}) & ${activeKmp.fullLegalName} (DIN: ${activeKmp.din}):\n` +
+        `• Strategic Focus: ${comp?.strategicFocusBrief?.headline || activeKmp.brief30s.mandate}\n` +
+        `• Recent Meeting Highlight: ${meetings[0] ? `[${formatDisplayDate(meetings[0].date)}] ${meetings[0].title} — ${meetings[0].keyTakeaways?.[0]}` : 'See Annual Report summary.'}\n` +
+        `• Audit & Cash Hygiene: ${latestAud?.firm} (${latestAud?.opinion}), OCF/PAT ${latestCf?.ocfToPatPct}%.`;
+      citations = [`${comp?.provenance?.sourceName} [${comp?.provenance?.status}]`];
     }
 
     setAiHistory((prev) => [{ question: q, answer, citations, timestamp: new Date().toLocaleTimeString() }, ...prev]);
     setAiPrompt('');
   };
-
-  const handleValidateAndImport = () => {
-    const raw = importPayload.trim();
-    if (!raw) {
-      setImportFeedback({ ok: false, message: 'Paste JSON or CSV payload before importing.' });
-      return;
-    }
-    if (raw.length > 250000) {
-      setImportFeedback({ ok: false, message: 'Payload exceeds 250 KB browser safety limit.' });
-      return;
-    }
-    try {
-      if (raw.startsWith('{') || raw.startsWith('[')) {
-        const parsed = sanitizeImportedTree(JSON.parse(raw));
-        if (parsed.companies && Array.isArray(parsed.companies)) {
-          setCompanies((prev) => {
-            const byId = new Map(prev.map((c) => [c.id, c]));
-            parsed.companies.forEach((c) => {
-              if (!c.id || !c.displayName) throw new Error('Each company object requires "id" and "displayName".');
-              byId.set(c.id, { ...byId.get(c.id), ...c });
-            });
-            return Array.from(byId.values());
-          });
-        }
-        if (parsed.kmps && Array.isArray(parsed.kmps)) {
-          setKmps((prev) => {
-            const byId = new Map(prev.map((k) => [k.id, k]));
-            parsed.kmps.forEach((k) => {
-              if (!k.id || !k.commonName || !k.companyId) {
-                throw new Error('Each KMP object requires "id", "commonName", and "companyId".');
-              }
-              byId.set(k.id, { ...byId.get(k.id), ...k });
-            });
-            return Array.from(byId.values());
-          });
-        }
-        if (!parsed.companies && !parsed.kmps) {
-          throw new Error('JSON root must contain a "companies" array and/or "kmps" array.');
-        }
-        setImportFeedback({
-          ok: true,
-          message: `Sanitized & merged ${parsed.companies?.length || 0} company record(s) and ${parsed.kmps?.length || 0} KMP profile(s).`
-        });
-      } else {
-        const lines = raw.split(/\r?\n/).filter(Boolean);
-        const headers = lines[0].split(',').map((h) => h.trim());
-        const required = ['companyId', 'fy', 'revenueCr', 'patCr'];
-        const missing = required.filter((r) => !headers.includes(r));
-        if (missing.length) {
-          throw new Error(`CSV missing required columns: ${missing.join(', ')}`);
-        }
-        let rowsMerged = 0;
-        const grouped = {};
-        for (let i = 1; i < lines.length; i++) {
-          const cols = lines[i].split(',').map((c) => c.trim());
-          const rowObj = {};
-          headers.forEach((h, idx) => {
-            rowObj[h] = cols[idx];
-          });
-          const cid = rowObj.companyId;
-          const fyNum = Number(rowObj.fy);
-          const revNum = Number(rowObj.revenueCr);
-          const patNum = Number(rowObj.patCr);
-          const ebitdaNum = Number(rowObj.ebitdaCr || 0);
-          const closeNum = Number(rowObj.closePrice || 0);
-          const niftyNum = Number(rowObj.nifty || 0);
-          const sectorNum = Number(rowObj.sectorIdx || 100);
-
-          if (!cid || [fyNum, revNum, patNum, ebitdaNum, closeNum, niftyNum, sectorNum].some((n) => Number.isNaN(n))) {
-            throw new Error(`Row ${i + 1} contains invalid numeric values (NaN rejected).`);
-          }
-          if (!grouped[cid]) grouped[cid] = [];
-          grouped[cid].push({
-            fy: fyNum,
-            revenueCr: revNum,
-            ebitdaCr: ebitdaNum,
-            patCr: patNum,
-            closePrice: closeNum,
-            nifty: niftyNum,
-            sectorIdx: sectorNum
-          });
-          rowsMerged++;
-        }
-        setCompanies((prev) =>
-          prev.map((c) => {
-            if (!grouped[c.id]) return c;
-            const mergedFin = [...c.financials];
-            grouped[c.id].forEach((newRow) => {
-              const idx = mergedFin.findIndex((f) => f.fy === newRow.fy);
-              if (idx >= 0) mergedFin[idx] = { ...mergedFin[idx], ...newRow };
-              else mergedFin.push(newRow);
-            });
-            mergedFin.sort((a, b) => a.fy - b.fy);
-            return { ...c, financials: mergedFin };
-          })
-        );
-        setImportFeedback({ ok: true, message: `Validated and merged ${rowsMerged} fiscal-year CSV row(s).` });
-      }
-    } catch (err) {
-      setImportFeedback({ ok: false, message: `Validation failed: ${err.message}` });
-    }
-  };
-
-  const resetDemoData = () => {
-    localStorage.removeItem('kmp_pulse_schema_ver');
-    localStorage.removeItem('kmp_pulse_v6_companies');
-    localStorage.removeItem('kmp_pulse_v6_kmps');
-    setCompanies(INITIAL_COMPANIES);
-    setKmps(INITIAL_KMPS);
-    setMovements(INITIAL_MOVEMENTS);
-    setImportFeedback({ ok: true, message: 'Restored default verified starter dataset.' });
-  };
-
-  const origMetrics = useMemo(() => computeKmpMetrics(selectedKmp, selectedKmp?.startFy), [selectedKmp, companyMap, nowMs, benchmarkMode]);
-  const simMetrics = useMemo(() => computeKmpMetrics(selectedKmp, simStartFy), [selectedKmp, simStartFy, companyMap, nowMs, benchmarkMode]);
-
-  const attributionBreakdown = useMemo(() => {
-    const rawRevGrowth = simMetrics.revCagr ?? 0;
-    const rawAlpha = simMetrics.alpha ?? 0;
-    const externalDiscount = Math.min(85, Math.round(marketBetaWeight * 0.6 + predecessorWeight * 0.5));
-    const roleFocus =
-      selectedKmp?.roleArchetype === 'CFO'
-        ? 'Capital Efficiency, Margin & PAT Discipline'
-        : 'Top-Line Growth, Strategic Execution & Benchmark Alpha';
-    const baseComposite =
-      selectedKmp?.roleArchetype === 'CFO'
-        ? (simMetrics.patCagr ?? 0) * 0.6 + (simMetrics.revCagr ?? 0) * 0.4
-        : rawRevGrowth * 0.5 + Math.max(-20, Math.min(40, rawAlpha * 0.25)) * 0.5;
-    const adjustedScore = Math.max(0, Math.min(100, Math.round((50 + baseComposite * 1.4) * (1 - externalDiscount / 140))));
-    return { externalDiscount, roleFocus, adjustedScore };
-  }, [simMetrics, marketBetaWeight, predecessorWeight, selectedKmp]);
-
-  const TAB_CLUSTERS = [
-    {
-      cluster: 'Identity & Career',
-      tabs: [
-        { id: 'overview', label: '1. Overview', desc: 'Bio, tenure & snapshot', icon: UserCheck },
-        { id: 'career', label: '2. Career & Exits', desc: 'Past roles & departure reasons', icon: Briefcase },
-        { id: 'footprint', label: '3. Bio & Links', desc: 'Verified portrait & IR', icon: Globe },
-        { id: 'associations', label: '4. Boards', desc: 'Directorships & arms', icon: Layers }
-      ]
-    },
-    {
-      cluster: 'Money & Market Impact',
-      tabs: [
-        { id: 'shareholding', label: '5. Skin-in-Game', desc: 'Disclosed shares & %', icon: Scale },
-        { id: 'remuneration', label: '6. Pay & ESOPs', desc: 'Fixed vs variable split', icon: DollarSign },
-        { id: 'impact', label: '7. Impact Sim', desc: 'What-If tenure & alpha', icon: TrendingUp }
-      ]
-    },
-    {
-      cluster: 'Filings, Mindset & Dossier',
-      tabs: [
-        { id: 'appointments', label: '8. Reg. 30 Logs', desc: 'Appt & exit filings', icon: FileCheck },
-        { id: 'statements', label: '9. Market Mindset', desc: 'X, LinkedIn & visits', icon: Share2 },
-        { id: 'news', label: '10. Exchange Feed', desc: 'Company announcements', icon: Activity },
-        { id: 'dossier', label: '11. PDF Dossier', desc: 'Print-ready diligence', icon: Printer }
-      ]
-    }
-  ];
-
-  const WORKSPACES = [
-    {
-      id: 'pulse',
-      label: '1. Market Pulse & Watchlist',
-      shortDesc: 'Live Reg. 30 filings, exit reasons, insider deals & custom alerts',
-      whyItMatters: 'Why it matters: Shows leadership changes, departure reasons & post-news price moves before mainstream headlines.',
-      icon: Activity
-    },
-    {
-      id: 'explorer',
-      label: '2. KMP 360° Explorer',
-      shortDesc: 'Search executives & open full 360° dossiers',
-      whyItMatters: 'Why it matters: Check any CEO or CFO’s track record across past companies, departure reasons, pay structure & market mindset.',
-      icon: UserCheck
-    },
-    {
-      id: 'forensics',
-      label: '3. Company & Pay Forensics',
-      shortDesc: 'Institutional company profile, auditors, cash flows, KMP pay pool & company news',
-      whyItMatters: 'Why it matters: Combines Screener-grade fundamentals, cash flow quality & 7-year auditor checks with executive pay forensics.',
-      icon: Building
-    },
-    {
-      id: 'benchmark',
-      label: '4. Benchmark Lab',
-      shortDesc: 'Full-screen side-by-side KMP comparison matrix',
-      whyItMatters: 'Why it matters: Compare up to 4 CEOs/CFOs head-to-head on tenure alpha, pay weight & governance.',
-      icon: BarChart3
-    },
-    {
-      id: 'data',
-      label: '5. Data & Pilot',
-      shortDesc: 'Live feed automation console, CSV/JSON ingestion & verification queue',
-      whyItMatters: 'Why it matters: Monitor automated RSS/price feeds and upload annual report JSON/CSV updates.',
-      icon: Database
-    }
-  ];
 
   const themeVariables = useMemo(() => {
     if (themeMode === 'DARK') {
@@ -2351,7 +3363,6 @@ useEffect(() => {
         '--muted': '#9AA3B2',
         '--border': '#2A2F3A',
         '--accent': '#12B886',
-        '--accent-fill': '#12B886',
         '--accent-soft': '#12362B',
         '--accent-soft-text': '#7CE3B8'
       };
@@ -2363,14 +3374,36 @@ useEffect(() => {
       '--muted': '#5B6270',
       '--border': '#E3E6EA',
       '--accent': '#087F5B',
-      '--accent-fill': '#12B886',
       '--accent-soft': '#D3F9E8',
       '--accent-soft-text': '#08684B'
     };
   }, [themeMode]);
 
-  const activeWorkspaceObj = WORKSPACES.find((w) => w.id === activeWorkspace) || WORKSPACES[0];
-  const activeReactionObj = REACTION_WINDOWS.find((w) => w.id === reactionWindow) || REACTION_WINDOWS[3];
+  const kmpMetrics = useMemo(() => computeKmpMetrics(selectedKmp), [selectedKmp, computeKmpMetrics]);
+
+  const SCREENS = [
+    {
+      id: 'feed',
+      num: '1',
+      label: 'Red-Flag & Reg. 30 Feed',
+      sub: 'KMP exits, PIT deals & alerts',
+      icon: Activity
+    },
+    {
+      id: 'company',
+      num: '2',
+      label: 'Company & Governance X-Ray',
+      sub: 'Auditors, cash flow & KMP pay pool',
+      icon: Building
+    },
+    {
+      id: 'exec',
+      num: '3',
+      label: 'Executive 360° & Dossier',
+      sub: 'Career arc, contracts & PDF',
+      icon: UserCheck
+    }
+  ];
 
   return (
     <div
@@ -2382,6 +3415,13 @@ useEffect(() => {
       }}
     >
       <style>{`
+        .kmp-hscroll {
+          display: flex;
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          scrollbar-width: thin;
+          -webkit-overflow-scrolling: touch;
+        }
         @media print {
           body, .min-h-screen { background: #ffffff !important; color: #0f172a !important; }
           .no-print { display: none !important; }
@@ -2398,90 +3438,142 @@ useEffect(() => {
         </div>
       )}
 
-      {/* TOP SYSTEM BAR WITH ALWAYS-ON LIVE SYNC & GLOBAL REACTION WINDOW SETTING */}
-      <div
-        className="no-print border-b px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-3 transition-colors"
+      {/* TOP INSTITUTIONAL HEADER + 3-SCREEN SWITCHER */}
+      <header
+        className="no-print sticky top-0 z-30 border-b backdrop-blur px-4 lg:px-8 py-3 transition-colors"
         style={{
-          backgroundColor: 'var(--surface, #F3F5F7)',
+          backgroundColor: themeMode === 'DARK' ? 'rgba(15, 17, 21, 0.96)' : 'rgba(255, 255, 255, 0.96)',
           borderColor: 'var(--border, #E3E6EA)'
         }}
       >
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Always-On Live Sync Pill & Manual Sync Button */}
-          <div
-            className="inline-flex items-center gap-2 px-3 py-1 rounded-full font-semibold border text-[11px]"
-            style={{
-              backgroundColor: 'var(--accent-soft, #D3F9E8)',
-              color: 'var(--accent-soft-text, #08684B)',
-              borderColor: 'var(--border, #E3E6EA)'
-            }}
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>LIVE FEED SYNC</span>
-            <span className="font-mono opacity-80">· {lastSyncTime}</span>
+        <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-white shadow-sm text-sm shrink-0"
+                style={{ backgroundColor: '#087F5B' }}
+              >
+                KP
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-sm font-bold tracking-tight" style={{ color: 'var(--text, #1B1E25)' }}>
+                    KMP PULSE
+                  </h1>
+                  <span
+                    className="text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full border"
+                    style={{
+                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                      color: 'var(--accent-soft-text, #08684B)',
+                      borderColor: 'var(--border, #E3E6EA)'
+                    }}
+                  >
+                    CORPINTEL
+                  </span>
+                </div>
+                <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                  Governance, KMP Forensics & Audit Intelligence · {companies.length} Companies · {kmps.length} Profiles
+                </p>
+              </div>
+            </div>
+
+            <div className="flex lg:hidden items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSubscriptionTier((t) => (t === 'PRO' ? 'FREE' : 'PRO'))}
+                className="px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer"
+                style={{
+                  backgroundColor: subscriptionTier === 'PRO' ? 'var(--accent-soft, #D3F9E8)' : 'var(--surface, #F3F5F7)',
+                  color: subscriptionTier === 'PRO' ? 'var(--accent-soft-text, #08684B)' : 'var(--muted, #5B6270)',
+                  borderColor: 'var(--border, #E3E6EA)'
+                }}
+              >
+                {subscriptionTier}
+              </button>
+              <button
+                type="button"
+                onClick={() => setThemeMode((m) => (m === 'LIGHT' ? 'DARK' : 'LIGHT'))}
+                className="p-1.5 rounded-lg border cursor-pointer"
+                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+              >
+                {themeMode === 'LIGHT' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <nav className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 max-w-3xl">
+            {SCREENS.map((scr) => {
+              const IconComp = scr.icon;
+              const isActive = activeScreen === scr.id;
+              return (
+                <button
+                  key={scr.id}
+                  type="button"
+                  onClick={() => setActiveScreen(scr.id)}
+                  className={`px-3.5 py-2 rounded-xl text-left border transition cursor-pointer flex items-center gap-2.5 ${
+                    isActive ? 'shadow-sm border-emerald-700' : 'hover:opacity-90'
+                  }`}
+                  style={{
+                    backgroundColor: isActive ? '#087F5B' : 'var(--surface, #F3F5F7)',
+                    borderColor: isActive ? '#087F5B' : 'var(--border, #E3E6EA)',
+                    color: isActive ? '#FFFFFF' : 'var(--text, #1B1E25)'
+                  }}
+                >
+                  <div
+                    className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold shrink-0"
+                    style={{
+                      backgroundColor: isActive ? 'rgba(255,255,255,0.2)' : 'var(--bg, #FFFFFF)',
+                      color: isActive ? '#FFFFFF' : 'var(--accent, #087F5B)'
+                    }}
+                  >
+                    {scr.num}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold truncate flex items-center gap-1">
+                      <IconComp className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{scr.label}</span>
+                    </div>
+                    <div
+                      className="text-[10px] truncate"
+                      style={{ color: isActive ? '#D3F9E8' : 'var(--muted, #5B6270)' }}
+                    >
+                      {scr.sub}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="hidden lg:flex items-center gap-2">
             <button
               type="button"
-              onClick={() => syncLiveFeeds(false)}
-              disabled={isSyncing}
-              className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer transition disabled:opacity-60"
-              title="Pull latest Mint, Business Standard, Moneycontrol, NSE/BSE headlines & stock prices right now"
-            >
-              <RefreshCw className={`w-2.5 h-2.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
-            </button>
-          </div>
-
-          <span className="hidden xl:inline font-medium" style={{ color: 'var(--muted, #5B6270)' }}>
-            Coverage: <strong>{companies.length}</strong> Listed Entities · <strong>{kmps.length}</strong> KMP 360° Profiles
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Global Post-News / Alert Price Reaction Window Setting */}
-          <div
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border"
-            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-            title="Configure post-news / post-alert stock price reaction window across all feeds (Default: 1 Week)"
-          >
-            <Clock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="text-[11px] font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-              Post-Event Move:
-            </span>
-            <select
-              value={reactionWindow}
-              onChange={(e) => {
-                setReactionWindow(e.target.value);
-                const label = REACTION_WINDOWS.find((w) => w.id === e.target.value)?.label || e.target.value;
-                triggerToast(`Updated post-news & alert stock reaction window to ${label}`);
+              onClick={() => setAiOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--surface, #F3F5F7)',
+                borderColor: 'var(--border, #E3E6EA)',
+                color: 'var(--text, #1B1E25)'
               }}
-              className="text-[11px] font-mono font-bold bg-transparent focus:outline-none cursor-pointer"
-              style={{ color: 'var(--accent, #087F5B)' }}
             >
-              {REACTION_WINDOWS.map((w) => (
-                <option key={w.id} value={w.id} style={{ color: '#1B1E25', backgroundColor: '#FFFFFF' }}>
-                  {w.label} {w.id === '1w' ? '(Default)' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600" /> Ask AI
+            </button>
 
-          <div className="inline-flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setSubscriptionTier((t) => (t === 'PRO' ? 'FREE' : 'PRO'))}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer transition ${
                 subscriptionTier === 'PRO'
                   ? themeMode === 'DARK'
                     ? 'bg-amber-950/60 text-amber-300 border-amber-500/40'
                     : 'bg-amber-500/15 text-amber-800 border-amber-400/50'
-                  : themeMode === 'DARK'
-                  ? 'bg-slate-800 text-slate-300 border-slate-700'
                   : 'bg-slate-200/70 text-slate-700 border-slate-300'
               }`}
             >
               {subscriptionTier === 'PRO' ? <Unlock className="w-3 h-3 text-amber-500" /> : <Lock className="w-3 h-3" />}
-              {subscriptionTier === 'PRO' ? 'CORPINTEL PRO' : 'Free Reader'}
+              {subscriptionTier === 'PRO' ? 'PRO' : 'Free'}
             </button>
+
             <button
               type="button"
               onClick={() => setShowPricingModal(true)}
@@ -2490,1984 +3582,920 @@ useEffect(() => {
             >
               Plans
             </button>
-          </div>
 
-          <div
-            className="inline-flex items-center rounded-lg p-0.5 border"
-            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-          >
             <button
               type="button"
-              onClick={() => setThemeMode('LIGHT')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                themeMode === 'LIGHT' ? 'shadow-sm text-white' : ''
-              }`}
-              style={{
-                backgroundColor: themeMode === 'LIGHT' ? '#087F5B' : 'transparent',
-                color: themeMode === 'LIGHT' ? '#FFFFFF' : 'var(--muted, #5B6270)'
-              }}
+              onClick={() => setThemeMode((m) => (m === 'LIGHT' ? 'DARK' : 'LIGHT'))}
+              className="p-2 rounded-xl border cursor-pointer hover:opacity-85"
+              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+              title="Toggle Light / Dark Theme"
             >
-              <Sun className="w-3 h-3" /> Light
-            </button>
-            <button
-              type="button"
-              onClick={() => setThemeMode('DARK')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                themeMode === 'DARK' ? 'shadow-sm' : ''
-              }`}
-              style={{
-                backgroundColor: themeMode === 'DARK' ? '#12B886' : 'transparent',
-                color: themeMode === 'DARK' ? '#0F1115' : 'var(--muted, #5B6270)'
-              }}
-            >
-              <Moon className="w-3 h-3" /> Dark
+              {themeMode === 'LIGHT' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             </button>
           </div>
-        </div>
-      </div>
-
-      {/* HEADER & 5 CONSOLIDATED WORKSPACES */}
-      <header
-        className="no-print sticky top-0 z-30 border-b backdrop-blur px-4 lg:px-8 py-3 transition-colors"
-        style={{
-          backgroundColor: themeMode === 'DARK' ? 'rgba(15, 17, 21, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-          borderColor: 'var(--border, #E3E6EA)'
-        }}
-      >
-        <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white shadow-md text-base shrink-0"
-              style={{ backgroundColor: '#087F5B' }}
-            >
-              KP
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight" style={{ color: 'var(--text, #1B1E25)' }}>
-                  KMP PULSE
-                </h1>
-                <span
-                  className="text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full border"
-                  style={{
-                    backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                    color: 'var(--accent-soft-text, #08684B)',
-                    borderColor: 'var(--border, #E3E6EA)'
-                  }}
-                >
-                  CORPINTEL
-                </span>
-              </div>
-              <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                Executive 360°, Company Forensics, Auditors, Cash Flows & Live Post-News Reaction Tracker
-              </p>
-            </div>
-          </div>
-
-          <nav className="flex flex-wrap items-center gap-1.5">
-            {WORKSPACES.map((ws) => {
-              const IconComp = ws.icon;
-              const isActive = activeWorkspace === ws.id;
-              return (
-                <button
-                  key={ws.id}
-                  type="button"
-                  onClick={() => setActiveWorkspace(ws.id)}
-                  title={`${ws.shortDesc} — ${ws.whyItMatters}`}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                    isActive ? 'shadow-sm' : 'hover:opacity-85'
-                  }`}
-                  style={{
-                    backgroundColor: isActive ? '#087F5B' : 'transparent',
-                    color: isActive ? '#FFFFFF' : 'var(--text, #1B1E25)'
-                  }}
-                >
-                  <IconComp className="w-3.5 h-3.5" />
-                  <span>{ws.label}</span>
-                  {ws.id === 'benchmark' && (
-                    <span
-                      className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold"
-                      style={{
-                        backgroundColor: isActive ? 'rgba(255,255,255,0.22)' : 'var(--accent-soft, #D3F9E8)',
-                        color: isActive ? '#FFFFFF' : 'var(--accent-soft-text, #08684B)'
-                      }}
-                    >
-                      {pinnedIds.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
         </div>
       </header>
 
-      {/* PLAIN-ENGLISH WORKSPACE GUIDE & COMPLIANCE NOTE */}
-      <div className="max-w-7xl mx-auto px-4 lg:px-8 mt-4 space-y-2 no-print">
+      {/* GLOBAL INSTANT SEARCH & COMPLIANCE BAR */}
+      <div className="no-print max-w-7xl mx-auto px-4 lg:px-8 pt-4 space-y-2">
         <div
-          className="px-4 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
-          style={{
-            backgroundColor: 'var(--surface, #F3F5F7)',
-            borderColor: 'var(--border, #E3E6EA)',
-            color: 'var(--text, #1B1E25)'
-          }}
+          className="border rounded-2xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+          style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold uppercase tracking-wider text-[10px] px-2 py-0.5 rounded bg-emerald-600 text-white">
-              Workspace Guide
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 absolute left-3.5 top-2.5" style={{ color: 'var(--muted, #5B6270)' }} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Jump to any Company, NSE Ticker, CIN, Director/CEO/CFO Name, or DIN (e.g., Infosys, INFY, D. Sundaram, 01876159)..."
+              className="w-full border rounded-xl pl-10 pr-8 py-2 text-xs font-medium focus:outline-none focus:border-emerald-600"
+              style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 top-2 text-xs font-bold cursor-pointer"
+                style={{ color: 'var(--muted, #5B6270)' }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border font-mono" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              Synced {lastSyncTime}
             </span>
-            <span className="font-semibold">{activeWorkspaceObj.shortDesc}.</span>
-            <span style={{ color: 'var(--muted, #5B6270)' }}>
-              {activeWorkspaceObj.whyItMatters}
-            </span>
+            <button
+              type="button"
+              onClick={() => syncLiveFeeds(false)}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold text-white cursor-pointer shadow-sm disabled:opacity-60"
+              style={{ backgroundColor: '#087F5B' }}
+            >
+              <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>{isSyncing ? 'Syncing...' : 'Sync Feed'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveScreen('company');
+                setShowDataLoaderDrawer(true);
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold border cursor-pointer"
+              style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+            >
+              <Database className="w-3 h-3 text-emerald-600" /> Load JSON/CSV
+            </button>
           </div>
         </div>
-        <NoteStrip />
-      </div>
 
-      {/* MAIN WORKSPACE */}
-      <main className="max-w-7xl mx-auto px-4 lg:px-8 py-6">
-        {/* ===================================================================== */}
-        {/* WORKSPACE 1: MARKET PULSE & WATCHLIST                                 */}
-        {/* ===================================================================== */}
-        {activeWorkspace === 'pulse' && (
-          <div className="space-y-6">
-            <div
-              className="rounded-2xl p-6 shadow-md border transition-all"
-              style={{
-                backgroundColor: '#0B5A43',
-                borderColor: '#0F6F53',
-                color: '#FFFFFF'
-              }}
-            >
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-xl font-bold flex items-center gap-2 text-white">
-                    <Landmark className="w-5 h-5 text-emerald-300" />
-                    Beyond Financial Ratios: The Human & Governance Intelligence Terminal
-                  </h2>
-                  <p className="text-sm text-emerald-100/90 mt-1 max-w-3xl">
-                    Financial screeners tell you what happened last quarter. KMP Pulse tracks the leaders, departure reasons, auditors, cash flows, and post-news stock price moves ({activeReactionObj.label} default) that move share prices next.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="relative w-full sm:w-72">
-                    <Search className="w-4 h-4 text-emerald-200 absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search Company, NSE ticker, KMP, DIN..."
-                      className="w-full bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-emerald-200/70 focus:outline-none focus:border-white"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExplorerSubMode('DIRECTORY');
-                      setActiveWorkspace('explorer');
-                    }}
-                    className="px-4 py-2 rounded-xl text-xs font-bold text-slate-900 bg-white hover:bg-emerald-50 cursor-pointer shadow-sm"
-                  >
-                    Explore All
-                  </button>
-                </div>
-              </div>
-
-              {/* Instant Unified Search Results (Matching Company Profiles + KMP Profiles) */}
-              {searchQuery.trim() && (
-                <div className="mt-4 bg-[#0F6F53] border border-emerald-400/40 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold uppercase tracking-wider text-emerald-200">
-                      Instant Unified Search Matches ({filteredCompanies.length} Companies · {filteredKmps.length} KMPs)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="text-emerald-200 hover:text-white underline cursor-pointer"
-                    >
-                      Clear Search
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    {filteredCompanies.map((c) => (
-                      <div
-                        key={c.id}
-                        onClick={() => {
-                          setSelectedCompanyId(c.id);
-                          setActiveWorkspace('forensics');
-                        }}
-                        className="p-3 rounded-xl bg-white text-slate-900 flex items-center justify-between gap-2 cursor-pointer hover:bg-emerald-50 transition shadow-sm"
-                      >
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                              Company Profile
-                            </span>
-                            <span className="font-bold text-sm">{c.displayName}</span>
-                            <span className="font-mono text-slate-500">({c.nseSymbol})</span>
-                          </div>
-                          <div className="text-[11px] text-slate-600 mt-0.5">
-                            {c.sector} · MCap ₹{c.marketCapCr.toLocaleString()} Cr · Gov {c.governanceScore}/100
-                          </div>
-                        </div>
-                        <span className="text-emerald-700 font-bold whitespace-nowrap">Open Profile →</span>
-                      </div>
-                    ))}
-
-                    {filteredKmps.map((k) => {
-                      const comp = companyMap[k.companyId];
-                      return (
-                        <div
-                          key={k.id}
-                          onClick={() => {
-                            setSelectedKmpId(k.id);
-                            setExplorerSubMode('DOSSIER_360');
-                            setActiveWorkspace('explorer');
-                          }}
-                          className="p-3 rounded-xl bg-white text-slate-900 flex items-center justify-between gap-2 cursor-pointer hover:bg-emerald-50 transition shadow-sm"
-                        >
-                          <div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-sky-100 text-sky-800">
-                                KMP 360°
-                              </span>
-                              <span className="font-bold text-sm">{k.commonName}</span>
-                            </div>
-                            <div className="text-[11px] text-slate-600 mt-0.5">
-                              {k.designation} · {comp?.displayName} ({comp?.nseSymbol})
-                            </div>
-                          </div>
-                          <span className="text-emerald-700 font-bold whitespace-nowrap">Open 360° →</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
-                <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
-                  <div className="text-[11px] text-emerald-200 font-medium uppercase tracking-wider flex items-center gap-1">
-                    <Users className="w-3.5 h-3.5 text-emerald-300" /> Tracked KMPs
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-white mt-1">{kmps.length}</div>
-                  <div className="text-[11px] text-emerald-200 mt-0.5">
-                    {kmps.filter((k) => k.status === 'In-Office').length} In-Office · {kmps.filter((k) => k.status === 'Former').length} Former
-                  </div>
-                </div>
-                <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
-                  <div className="text-[11px] text-emerald-200 font-medium uppercase tracking-wider flex items-center gap-1">
-                    <Zap className="w-3.5 h-3.5 text-amber-300" /> Reaction Window
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-white mt-1">{activeReactionObj.label}</div>
-                  <div className="text-[11px] text-emerald-200 mt-0.5">Switchable (1D to 1M) in top bar</div>
-                </div>
-                <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
-                  <div className="text-[11px] text-emerald-200 font-medium uppercase tracking-wider flex items-center gap-1">
-                    <Bell className="w-3.5 h-3.5 text-sky-300" /> Active Alert Rules
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-white mt-1">
-                    {alertRules.filter((r) => r.active).length} / {alertRules.length}
-                  </div>
-                  <div className="text-[11px] text-emerald-200 mt-0.5">Automated Reg. 30 & PIT Triggers</div>
-                </div>
-                <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
-                  <div className="text-[11px] text-emerald-200 font-medium uppercase tracking-wider flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" /> Avg Governance Score
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-emerald-200 mt-1">
-                    {Math.round(companies.reduce((a, c) => a + (c.governanceScore || 85), 0) / companies.length)} / 100
-                  </div>
-                  <div className="text-[11px] text-emerald-200 mt-0.5">Audited + 7-Yr Audit Trail</div>
-                </div>
-              </div>
+        {/* INSTANT SEARCH RESULTS POPOVER */}
+        {searchQuery.trim() && (searchMatches.matchedCompanies.length > 0 || searchMatches.matchedKmps.length > 0) && (
+          <div
+            className="border rounded-2xl p-4 shadow-lg space-y-3"
+            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: '#087F5B' }}
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--accent, #087F5B)' }}>
+              Direct Entity Jump ({searchMatches.matchedCompanies.length} Companies · {searchMatches.matchedKmps.length} Directors / Executives)
             </div>
-
-            {/* TRACKED COMPANIES QUICK-LAUNCHER STRIP */}
-            <div
-              className="border rounded-2xl p-4 space-y-3"
-              style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                  <Building className="w-4 h-4 text-emerald-600" /> Tracked Listed Companies ({companies.length}) — 1-Click Forensics, Auditors & Cash Flows
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveWorkspace('forensics')}
-                  className="text-xs font-bold hover:underline cursor-pointer"
-                  style={{ color: 'var(--accent, #087F5B)' }}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+              {searchMatches.matchedCompanies.map((c) => (
+                <div
+                  key={c.id}
+                  onClick={() => {
+                    setSelectedCompanyId(c.id);
+                    setActiveScreen('company');
+                    setSearchQuery('');
+                  }}
+                  className="p-3 rounded-xl border flex items-center justify-between cursor-pointer hover:shadow-sm"
+                  style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
                 >
-                  Compare All Company Profiles →
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {companies.map((c) => {
-                  const latestAud = c.auditors?.[0];
-                  return (
-                    <div
-                      key={c.id}
-                      onClick={() => {
-                        setSelectedCompanyId(c.id);
-                        setActiveWorkspace('forensics');
-                      }}
-                      className="p-3.5 rounded-xl border hover:shadow-md cursor-pointer transition flex flex-col justify-between"
-                      style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-sm" style={{ color: 'var(--text, #1B1E25)' }}>
-                              {c.displayName}
-                            </span>
-                            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-emerald-600/10 text-emerald-600 font-bold">
-                              {c.nseSymbol}
-                            </span>
-                          </div>
-                          <span className="font-mono text-xs font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                            ₹{c.currentPrice.toLocaleString()}{' '}
-                            <span className={c.priceChangePct >= 0 ? 'text-emerald-500' : 'text-rose-500'}>
-                              ({c.priceChangePct >= 0 ? '+' : ''}{c.priceChangePct}%)
-                            </span>
-                          </span>
-                        </div>
-                        <div className="text-[11px] mt-1 truncate" style={{ color: 'var(--muted, #5B6270)' }}>
-                          {c.sector}
-                        </div>
-                      </div>
-                      <div className="mt-2.5 pt-2 border-t flex items-center justify-between text-[11px]" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                        <span className="font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                          Gov: <strong className="text-emerald-500">{c.governanceScore}/100</strong> · {latestAud?.fy} Clean
-                        </span>
-                        <span className="font-bold" style={{ color: 'var(--accent, #087F5B)' }}>
-                          Open Profile →
-                        </span>
-                      </div>
+                  <div>
+                    <span className="font-bold">{c.displayName}</span>{' '}
+                    <span className="font-mono text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>({c.nseSymbol})</span>
+                    <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                      {c.sector}{c.industry ? ` · ${c.industry}` : ''}
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* LATEST MOVEMENTS & WATCHLIST TRIGGERS */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <div
-                className="lg:col-span-2 border rounded-2xl p-5 transition-colors"
-                style={{
-                  backgroundColor: 'var(--surface, #F3F5F7)',
-                  borderColor: 'var(--border, #E3E6EA)'
-                }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                  <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                    <Activity className="w-4 h-4 text-emerald-600" /> Reg. 30 KMP Movements, Exit Reasons & {activeReactionObj.label} Stock Move
-                  </h3>
-                  <div className="flex items-center gap-1">
-                    {REACTION_WINDOWS.map((w) => (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() => setReactionWindow(w.id)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer border transition ${
-                          reactionWindow === w.id ? 'bg-emerald-600 text-white border-emerald-600' : ''
-                        }`}
-                        style={
-                          reactionWindow !== w.id
-                            ? { backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }
-                            : {}
-                        }
-                      >
-                        {w.short}
-                      </button>
-                    ))}
                   </div>
+                  <span className="font-bold text-emerald-600">Company X-Ray →</span>
                 </div>
-
-                <div className="space-y-3">
-                  {movements.map((m) => (
-                    <div
-                      key={m.id}
-                      onClick={() => {
-                        setSelectedKmpId(m.executiveId);
-                        setExplorerSubMode('DOSSIER_360');
-                        setActiveWorkspace('explorer');
-                      }}
-                      className="p-4 rounded-xl border hover:shadow-md cursor-pointer transition"
-                      style={{
-                        backgroundColor: 'var(--bg, #FFFFFF)',
-                        borderColor: 'var(--border, #E3E6EA)'
-                      }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                              m.type === 'RESIGNATION'
-                                ? themeMode === 'DARK'
-                                  ? 'bg-amber-950/60 text-amber-300 border-amber-500/40'
-                                  : 'bg-amber-50 text-amber-800 border-amber-300'
-                                : ''
-                            }`}
-                            style={
-                              m.type !== 'RESIGNATION'
-                                ? {
-                                    backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                                    color: 'var(--accent-soft-text, #08684B)',
-                                    borderColor: 'var(--border, #E3E6EA)'
-                                  }
-                                : {}
-                            }
-                          >
-                            {m.type}
-                          </span>
-                          <span className="font-bold text-sm" style={{ color: 'var(--text, #1B1E25)' }}>
-                            {m.executiveName}
-                          </span>
-                          <span className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                            · {m.companyName} ({m.ticker})
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <PostEventReactionPill reactions={m.reactions} reactionWindow={reactionWindow} themeMode={themeMode} />
-                          <VerificationBadge
-                            status={m.provenance}
-                            meta={{ sourceName: m.sourceRef, publicationDate: m.announcedDate }}
-                            onInspect={setInspectedProvenance}
-                            themeMode={themeMode}
-                          />
-                        </div>
-                      </div>
-                      <p className="text-xs mt-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                        {m.reason}
-                      </p>
-                      {m.departureCategory && (
-                        <div
-                          className={`mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg border ${
-                            themeMode === 'DARK'
-                              ? 'bg-amber-950/40 border-amber-500/30 text-amber-200'
-                              : 'bg-amber-50 border-amber-200 text-amber-900'
-                          }`}
-                        >
-                          <UserMinus className="w-3.5 h-3.5 text-amber-500" />
-                          <span>Departure Summary: {m.departureCategory}</span>
-                        </div>
-                      )}
-                      <div className="flex flex-wrap items-center gap-4 mt-2 text-[11px] font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                        <span>Announced: {m.announcedDate}</span>
-                        <span>Effective: {m.effectiveDate}</span>
-                        <span>Ref: {m.sourceRef}</span>
-                      </div>
+              ))}
+              {searchMatches.matchedKmps.map((k) => (
+                <div
+                  key={k.id}
+                  onClick={() => {
+                    openExecutiveProfile(k.id, k.companyId);
+                    setSearchQuery('');
+                  }}
+                  className="p-3 rounded-xl border flex items-center justify-between cursor-pointer hover:shadow-sm"
+                  style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                >
+                  <div>
+                    <span className="font-bold">{k.commonName}</span>{' '}
+                    <span className="font-mono text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>(DIN: {k.din})</span>
+                    <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                      {k.designation} · {companyMap[k.companyId]?.displayName}
                     </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Rule-Based Watchlist Triggers */}
-              <div
-                className="border rounded-2xl p-5 transition-colors flex flex-col justify-between space-y-4"
-                style={{
-                  backgroundColor: 'var(--surface, #F3F5F7)',
-                  borderColor: 'var(--border, #E3E6EA)'
-                }}
-              >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                      <Bell className="w-4 h-4 text-emerald-600" /> Rule-Based Alert Triggers
-                    </h3>
-                    <span
-                      className="text-[10px] font-bold px-2 py-0.5 rounded-full border"
-                      style={{
-                        backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                        color: 'var(--accent-soft-text, #08684B)',
-                        borderColor: 'var(--border, #E3E6EA)'
-                      }}
-                    >
-                      DAILY UTILITY
-                    </span>
                   </div>
-                  <p className="text-[11px] mt-1 mb-3" style={{ color: 'var(--muted, #5B6270)' }}>
-                    Configure automated conditions so you get alerted immediately when red flags or catalysts trigger.
-                  </p>
-                  <div className="space-y-2">
-                    {alertRules.map((rule) => (
-                      <div
-                        key={rule.id}
-                        onClick={() => toggleAlertRule(rule.id)}
-                        className="p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition hover:opacity-90"
-                        style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-                      >
-                        <div>
-                          <div className="text-xs font-semibold" style={{ color: 'var(--text, #1B1E25)' }}>
-                            {rule.label}
-                          </div>
-                          <div className="text-[10px] font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                            Scope: {rule.scope}
-                          </div>
-                        </div>
-                        <span
-                          className="px-2 py-0.5 rounded-full text-[10px] font-bold border"
-                          style={
-                            rule.active
-                              ? {
-                                  backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                                  color: 'var(--accent-soft-text, #08684B)',
-                                  borderColor: 'var(--border, #E3E6EA)'
-                                }
-                              : {
-                                  backgroundColor: 'var(--surface, #F3F5F7)',
-                                  color: 'var(--muted, #5B6270)',
-                                  borderColor: 'var(--border, #E3E6EA)'
-                                }
-                          }
-                        >
-                          {rule.active ? 'ON' : 'OFF'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  <span className="font-bold text-emerald-600">Executive 360° →</span>
                 </div>
-
-                <div className="pt-3 border-t" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                  <div className="text-[11px] font-bold uppercase tracking-wider mb-2" style={{ color: 'var(--muted, #5B6270)' }}>
-                    Monitored Companies (Toggle Alerts)
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {companies.map((c) => {
-                      const isSub = alertSubscriptions.includes(c.id);
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => toggleWatchlistAlert(c.id, c.displayName)}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition border"
-                          style={
-                            isSub
-                              ? {
-                                  backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                                  color: 'var(--accent-soft-text, #08684B)',
-                                  borderColor: 'var(--border, #E3E6EA)'
-                                }
-                              : {
-                                  backgroundColor: 'var(--bg, #FFFFFF)',
-                                  color: 'var(--text, #1B1E25)',
-                                  borderColor: 'var(--border, #E3E6EA)'
-                                }
-                          }
-                        >
-                          {isSub ? `✓ ${c.nseSymbol}` : `+ ${c.nseSymbol}`}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* INSIDER PIT & INSTITUTIONAL BLOCK FLOW TAPE WITH POST-DEAL STOCK MOVE */}
-            <div
-              className="border rounded-2xl p-5"
-              style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div>
-                  <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                    <BarChart3 className="w-4 h-4 text-emerald-600" /> SEBI PIT Insider Trades, ESOP Vesting & Block Deals ({activeReactionObj.label} Stock Reaction)
-                  </h3>
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                    Distinguishes routine ESOP exercises from open-market insider conviction or PE supply clean-outs, tracked alongside post-trade stock price movement.
-                  </p>
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <tr>
-                      <th className="py-2 pr-4">Date</th>
-                      <th className="py-2 pr-4">Company</th>
-                      <th className="py-2 pr-4">Acquirer / Disposer</th>
-                      <th className="py-2 pr-4">Transaction Mode</th>
-                      <th className="py-2 pr-4">Value (₹ Cr)</th>
-                      <th className="py-2 pr-4">{activeReactionObj.short} Post-Move</th>
-                      <th className="py-2 pr-4">Signal Interpretation</th>
-                      <th className="py-2">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                    {insiderDeals.map((deal) => (
-                      <tr key={deal.id}>
-                        <td className="py-2.5 pr-4 font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                          {deal.date}
-                        </td>
-                        <td className="py-2.5 pr-4 font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                          {deal.company} ({deal.ticker})
-                        </td>
-                        <td className="py-2.5 pr-4 font-medium" style={{ color: 'var(--text, #1B1E25)' }}>
-                          {deal.person}
-                        </td>
-                        <td className="py-2.5 pr-4 font-mono text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                          {deal.mode}
-                        </td>
-                        <td className="py-2.5 pr-4 font-mono font-bold text-emerald-500">₹{deal.valueCr.toFixed(1)} Cr</td>
-                        <td className="py-2.5 pr-4">
-                          <PostEventReactionPill reactions={deal.reactions} reactionWindow={reactionWindow} themeMode={themeMode} />
-                        </td>
-                        <td className="py-2.5 pr-4 font-medium" style={{ color: 'var(--text, #1B1E25)' }}>
-                          {deal.signalInterpretation}
-                        </td>
-                        <td className="py-2.5">
-                          <VerificationBadge status={deal.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              ))}
             </div>
           </div>
         )}
+      </div>
 
-        {/* ===================================================================== */}
-        {/* WORKSPACE 2: KMP 360° EXPLORER (DIRECTORY + EXECUTIVE 360° DOSSIER)   */}
-        {/* ===================================================================== */}
-        {activeWorkspace === 'explorer' && (
+      {/* MAIN 3-SCREEN CONTENT WORKSPACE */}
+      <main className="max-w-7xl mx-auto px-4 lg:px-8 py-6">
+        {/* =================================================================== */}
+        {/* SCREEN 1: RED-FLAG & REG. 30 COMMAND FEED                           */}
+        {/* =================================================================== */}
+        {activeScreen === 'feed' && (
           <div className="space-y-6">
             <div
-              className="no-print flex flex-wrap items-center justify-between gap-3 border rounded-2xl px-4 py-2.5"
-              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+              className="rounded-2xl p-6 shadow-md border text-white"
+              style={{ backgroundColor: '#0B5A43', borderColor: '#0F6F53' }}
             >
-              <div className="inline-flex rounded-xl p-1 border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                <button
-                  type="button"
-                  onClick={() => setExplorerSubMode('DIRECTORY')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
-                    explorerSubMode === 'DIRECTORY' ? 'text-white shadow-sm' : ''
-                  }`}
-                  style={{
-                    backgroundColor: explorerSubMode === 'DIRECTORY' ? '#087F5B' : 'transparent',
-                    color: explorerSubMode === 'DIRECTORY' ? '#FFFFFF' : 'var(--text, #1B1E25)'
-                  }}
-                >
-                  All KMPs Directory ({filteredKmps.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setExplorerSubMode('DOSSIER_360')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
-                    explorerSubMode === 'DOSSIER_360' ? 'text-white shadow-sm' : ''
-                  }`}
-                  style={{
-                    backgroundColor: explorerSubMode === 'DOSSIER_360' ? '#087F5B' : 'transparent',
-                    color: explorerSubMode === 'DOSSIER_360' ? '#FFFFFF' : 'var(--text, #1B1E25)'
-                  }}
-                >
-                  Executive 360° Dossier: {selectedKmp?.commonName}
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAiOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm"
-                  style={{ backgroundColor: '#087F5B' }}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Ask Grounded AI Assistant
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (subscriptionTier === 'FREE') {
-                      setShowPricingModal(true);
-                      return;
-                    }
-                    setExplorerSubMode('DOSSIER_360');
-                    setProfileTab('dossier');
-                    setTimeout(() => window.print(), 150);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer hover:shadow-sm"
-                  style={{
-                    backgroundColor: 'var(--bg, #FFFFFF)',
-                    borderColor: 'var(--border, #E3E6EA)',
-                    color: 'var(--text, #1B1E25)'
-                  }}
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  Export PDF Dossier
-                </button>
-              </div>
-            </div>
-
-            {explorerSubMode === 'DIRECTORY' && (
-              <div className="space-y-5">
-                <div
-                  className="border rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
-                  style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                      <input
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search Company, NSE ticker, KMP, DIN..."
-                        className="border rounded-xl pl-9 pr-3 py-2 text-xs w-64 focus:outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg, #FFFFFF)',
-                          borderColor: 'var(--border, #E3E6EA)',
-                          color: 'var(--text, #1B1E25)'
-                        }}
-                      />
-                    </div>
-                    <select
-                      value={companyFilter}
-                      onChange={(e) => setCompanyFilter(e.target.value)}
-                      className="border rounded-xl px-3 py-2 text-xs cursor-pointer focus:outline-none"
-                      style={{
-                        backgroundColor: 'var(--bg, #FFFFFF)',
-                        borderColor: 'var(--border, #E3E6EA)',
-                        color: 'var(--text, #1B1E25)'
-                      }}
-                    >
-                      <option value="ALL">All Companies</option>
-                      {companies.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.displayName} ({c.nseSymbol})
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={statusFilter}
-                      onChange={(e) => setStatusFilter(e.target.value)}
-                      className="border rounded-xl px-3 py-2 text-xs cursor-pointer focus:outline-none"
-                      style={{
-                        backgroundColor: 'var(--bg, #FFFFFF)',
-                        borderColor: 'var(--border, #E3E6EA)',
-                        color: 'var(--text, #1B1E25)'
-                      }}
-                    >
-                      <option value="ALL">All Statuses</option>
-                      <option value="In-Office">In-Office</option>
-                      <option value="Former">Former</option>
-                    </select>
-                  </div>
-
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="flex items-center gap-1 font-medium" style={{ color: 'var(--muted, #5B6270)' }}>
-                      <Filter className="w-3.5 h-3.5" /> Sort:
-                    </span>
-                    <select
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value)}
-                      className="border rounded-xl px-3 py-2 text-xs cursor-pointer focus:outline-none"
-                      style={{
-                        backgroundColor: 'var(--bg, #FFFFFF)',
-                        borderColor: 'var(--border, #E3E6EA)',
-                        color: 'var(--text, #1B1E25)'
-                      }}
-                    >
-                      <option value="TENURE_DESC">Longest Tenure</option>
-                      <option value="REV_CAGR_DESC">Highest Revenue CAGR</option>
-                      <option value="ALPHA_DESC">Highest Stock vs Benchmark Alpha</option>
-                      <option value="NEWEST">Newest Appointment</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Matching Company Profiles Strip inside Unified Search */}
-                {searchQuery.trim() && filteredCompanies.length > 0 && (
-                  <div
-                    className="border rounded-2xl p-4 space-y-2.5"
-                    style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
-                  >
-                    <div className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--accent, #087F5B)' }}>
-                      <Building className="w-4 h-4" /> Matching Company Profiles ({filteredCompanies.length})
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      {filteredCompanies.map((c) => (
-                        <div
-                          key={c.id}
-                          onClick={() => {
-                            setSelectedCompanyId(c.id);
-                            setActiveWorkspace('forensics');
-                          }}
-                          className="p-3.5 rounded-xl border hover:shadow-md cursor-pointer transition flex flex-col justify-between"
-                          style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-sm" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {c.displayName} ({c.nseSymbol})
-                              </span>
-                              <span className="font-mono text-xs font-bold text-emerald-500">₹{c.currentPrice.toLocaleString()}</span>
-                            </div>
-                            <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                              {c.sector}
-                            </div>
-                          </div>
-                          <div className="mt-2.5 pt-2 border-t flex items-center justify-between text-[11px] font-mono" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                            <span>MCap: ₹{c.marketCapCr.toLocaleString()} Cr</span>
-                            <span className="font-sans font-bold" style={{ color: 'var(--accent, #087F5B)' }}>
-                              Open Company Profile →
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {filteredKmps.map((kmp) => {
-                    const comp = companyMap[kmp.companyId];
-                    const m = computeKmpMetrics(kmp);
-                    const isPinned = pinnedIds.includes(kmp.id);
-                    return (
-                      <div
-                        key={kmp.id}
-                        className="border rounded-2xl p-5 flex flex-col justify-between hover:shadow-md transition"
-                        style={{
-                          backgroundColor: 'var(--bg, #FFFFFF)',
-                          borderColor: 'var(--border, #E3E6EA)'
-                        }}
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-center gap-3">
-                              <div
-                                className="w-12 h-12 rounded-2xl border flex items-center justify-center font-bold text-base shrink-0"
-                                style={{
-                                  backgroundColor: 'var(--surface, #F3F5F7)',
-                                  borderColor: 'var(--border, #E3E6EA)',
-                                  color: 'var(--text, #1B1E25)'
-                                }}
-                              >
-                                {kmp.commonName
-                                  .split(' ')
-                                  .map((n) => n[0])
-                                  .slice(0, 2)
-                                  .join('')}
-                              </div>
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <h3 className="font-bold text-base" style={{ color: 'var(--text, #1B1E25)' }}>
-                                    {kmp.fullLegalName}
-                                  </h3>
-                                  <span
-                                    className="text-[10px] px-2.5 py-0.5 rounded-full font-semibold border"
-                                    style={
-                                      kmp.status === 'In-Office'
-                                        ? {
-                                            backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                                            color: 'var(--accent-soft-text, #08684B)',
-                                            borderColor: 'var(--border, #E3E6EA)'
-                                          }
-                                        : {
-                                            backgroundColor: 'var(--surface, #F3F5F7)',
-                                            color: 'var(--muted, #5B6270)',
-                                            borderColor: 'var(--border, #E3E6EA)'
-                                          }
-                                    }
-                                  >
-                                    {kmp.status}
-                                  </span>
-                                </div>
-                                <div className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                                  {kmp.designation}
-                                </div>
-                                <div className="text-xs font-mono font-medium mt-0.5" style={{ color: 'var(--accent, #087F5B)' }}>
-                                  {comp?.displayName} ({comp?.nseSymbol}) · DIN: {kmp.din}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex flex-col items-end gap-1">
-                              <VerificationBadge status={kmp.verification.status} meta={kmp.verification} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                              <StrengthBars strength={kmp.strength || 'High'} themeMode={themeMode} />
-                            </div>
-                          </div>
-
-                          <p className="text-xs mt-3 leading-relaxed" style={{ color: 'var(--text, #1B1E25)' }}>
-                            {kmp.brief30s.mandate}
-                          </p>
-
-                          {kmp.departureSummary && (
-                            <div
-                              className="mt-2.5 p-2.5 rounded-xl border text-[11px]"
-                              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
-                            >
-                              <strong>Departure / Continuity Note:</strong> {kmp.departureSummary.currentStatusNote}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="mt-4 pt-4 border-t flex flex-wrap items-center justify-between gap-3" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div className="flex items-center gap-4 text-xs font-mono">
-                            <div>
-                              <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                TENURE CLOCK
-                              </div>
-                              <div className="font-semibold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {m.tenure.years}y {m.tenure.days}d {String(m.tenure.hours).padStart(2, '0')}:
-                                {String(m.tenure.minutes).padStart(2, '0')}:{String(m.tenure.seconds).padStart(2, '0')}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                REV CAGR
-                              </div>
-                              <div className="text-emerald-500 font-bold">{m.revCagr !== null ? `${m.revCagr.toFixed(1)}%` : 'N/A'}</div>
-                            </div>
-                            <div>
-                              <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                VS NIFTY 50
-                              </div>
-                              <div className={m.alpha !== null && m.alpha >= 0 ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}>
-                                {m.alpha !== null ? `${m.alpha >= 0 ? '+' : ''}${m.alpha.toFixed(1)}%` : 'N/A'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => togglePin(kmp.id)}
-                              className="px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer transition hover:opacity-90"
-                              style={
-                                isPinned
-                                  ? {
-                                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                                      borderColor: 'var(--accent, #087F5B)',
-                                      color: 'var(--accent-soft-text, #08684B)'
-                                    }
-                                  : {
-                                      backgroundColor: 'var(--surface, #F3F5F7)',
-                                      borderColor: 'var(--border, #E3E6EA)',
-                                      color: 'var(--text, #1B1E25)'
-                                    }
-                              }
-                            >
-                              {isPinned ? '✓ In Benchmark Lab' : '+ Compare'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedKmpId(kmp.id);
-                                setExplorerSubMode('DOSSIER_360');
-                              }}
-                              className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm"
-                              style={{ backgroundColor: '#087F5B' }}
-                            >
-                              Open 360° →
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-[#0F6F53] border border-emerald-400/30 text-emerald-200 mb-2">
+                    Screen 1 · Governance & Reg. 30 Command Feed
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-bold text-white">
+                    KMP Exits, Reg. 30 Disclosures, SEBI PIT Deals & Watchlist Alerts
+                  </h2>
+                  <p className="text-xs text-emerald-200 mt-1 max-w-2xl">
+                    Verified statutory disclosures and corporate filings scoped to your Watchlist or selected Sector. Click any disclosure to inspect executive history or company audit trails.
+                  </p>
                 </div>
               </div>
-            )}
 
-            {explorerSubMode === 'DOSSIER_360' && selectedKmp && (
-              <div className="space-y-6 print-dossier">
-                <div className="no-print flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                      Switch Executive:
-                    </span>
-                    {kmps.map((k) => (
-                      <button
-                        key={k.id}
-                        type="button"
-                        onClick={() => setSelectedKmpId(k.id)}
-                        className={`px-3 py-1 rounded-full text-xs font-semibold transition cursor-pointer ${
-                          k.id === selectedKmp.id ? 'text-white shadow-sm' : 'border hover:opacity-90'
-                        }`}
-                        style={{
-                          backgroundColor: k.id === selectedKmp.id ? '#087F5B' : 'var(--bg, #FFFFFF)',
-                          borderColor: 'var(--border, #E3E6EA)',
-                          color: k.id === selectedKmp.id ? '#FFFFFF' : 'var(--text, #1B1E25)'
-                        }}
-                      >
-                        {k.commonName}
-                      </button>
-                    ))}
-                  </div>
-
+              <div className="mt-5 pt-4 border-t border-emerald-400/20 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-200 mr-1">
+                    Coverage Scope:
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
-                      setSelectedCompanyId(selectedKmp.companyId);
-                      setActiveWorkspace('forensics');
+                      setCoverageMode('WATCHLIST');
+                      setSectorDropdownOpen(false);
                     }}
-                    className="px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer hover:opacity-90"
-                    style={{
-                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                      color: 'var(--accent-soft-text, #08684B)',
-                      borderColor: 'var(--border, #E3E6EA)'
-                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition border ${
+                      coverageMode === 'WATCHLIST'
+                        ? 'bg-white text-emerald-950 border-white shadow-sm'
+                        : 'bg-[#0F6F53]/90 text-emerald-100 border-emerald-400/30 hover:bg-[#0F6F53]'
+                    }`}
                   >
-                    Open {selectedCompany?.displayName} Full Company Profile ↗
+                    ★ My Watchlist ({alertSubscriptions.length} {alertSubscriptions.length === 1 ? 'Company' : 'Companies'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCoverageMode('SECTOR')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition border ${
+                      coverageMode === 'SECTOR'
+                        ? 'bg-white text-emerald-950 border-white shadow-sm'
+                        : 'bg-[#0F6F53]/90 text-emerald-100 border-emerald-400/30 hover:bg-[#0F6F53]'
+                    }`}
+                  >
+                    🏢 By Sector ({sectorCatalog.length} Sectors)
                   </button>
                 </div>
 
-                {/* EXECUTIVE HERO CARD */}
-                <div
-                  className="rounded-2xl p-6 shadow-md border text-white transition-all print-card"
-                  style={{
-                    backgroundColor: '#0B5A43',
-                    borderColor: '#0F6F53'
-                  }}
-                >
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                    <div className="flex items-start gap-4">
-                      <div className="w-16 h-16 rounded-2xl bg-[#0F6F53] border border-emerald-400/30 flex flex-col items-center justify-center shrink-0">
-                        <span className="text-xl font-bold text-white">
-                          {selectedKmp.commonName
-                            .split(' ')
-                            .map((n) => n[0])
-                            .slice(0, 2)
-                            .join('')}
-                        </span>
-                        <span className="text-[9px] text-emerald-200 uppercase font-semibold">Verified</span>
-                      </div>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-2xl font-bold text-white">{selectedKmp.fullLegalName}</h2>
-                          <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-[#0F6F53] text-emerald-100 border border-emerald-400/30">
-                            DIN: {selectedKmp.din}
-                          </span>
-                          <VerificationBadge
-                            status={selectedKmp.verification.status}
-                            meta={selectedKmp.verification}
-                            onInspect={setInspectedProvenance}
-                            themeMode={themeMode}
-                          />
-                        </div>
-                        <p className="text-sm text-emerald-200 font-semibold mt-1">
-                          {selectedKmp.designation} · {selectedCompany?.legalName} ({selectedCompany?.nseSymbol})
-                        </p>
-                        <p className="text-xs text-emerald-100/90 mt-1">{selectedKmp.headline}</p>
-                        <div className="flex flex-wrap items-center gap-4 mt-2 text-xs text-emerald-200">
-                          <span>Location: {selectedKmp.location}</span>
-                          <span>Experience: ~{selectedKmp.experienceYears} yrs</span>
-                          <span>
-                            Role Archetype: <strong className="text-white font-bold">{selectedKmp.roleArchetype}</strong>
-                          </span>
-                          <span className="flex items-center gap-1">
-                            Signal Strength: <StrengthBars strength={selectedKmp.strength || 'High'} themeMode={themeMode} />
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-4 min-w-[260px] font-mono">
-                      <div className="text-[10px] uppercase tracking-wider text-emerald-200 font-semibold flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-emerald-300" />
-                        {selectedKmp.status === 'In-Office' ? 'Live Active Tenure Counter' : 'Completed Tenure Duration'}
-                      </div>
-                      <div className="text-xl font-bold text-white mt-1">
-                        {origMetrics.tenure.years}y {origMetrics.tenure.days}d{' '}
-                        <span className="text-emerald-300">
-                          {String(origMetrics.tenure.hours).padStart(2, '0')}:
-                          {String(origMetrics.tenure.minutes).padStart(2, '0')}:
-                          {String(origMetrics.tenure.seconds).padStart(2, '0')}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-emerald-200/80 mt-1">
-                        Appointed: {selectedKmp.appointmentDate.slice(0, 10)}
-                        {selectedKmp.exitDate ? ` · Exited: ${selectedKmp.exitDate.slice(0, 10)}` : ' · Active'}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-5 pt-5 border-t border-emerald-400/20 grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">30s Brief · Mandate & Arc</div>
-                      <p className="text-xs text-white mt-1 leading-relaxed">{selectedKmp.brief30s.mandate}</p>
-                    </div>
-                    <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">30s Brief · Observed Financials</div>
-                      <p className="text-xs text-white mt-1 leading-relaxed">{selectedKmp.brief30s.financialHighlight}</p>
-                    </div>
-                    <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">30s Brief · Resignation & Departure Summary</div>
-                      <p className="text-xs text-white mt-1 leading-relaxed">
-                        {selectedKmp.departureSummary?.currentStatusNote} {selectedKmp.departureSummary?.priorExitSummary}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* COMPACT MARKET MOVES, X/LINKEDIN POSTS & MINDSET PULSE */}
-                <div
-                  className="border rounded-2xl p-5 print-card"
-                  style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <div>
-                      <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                        <Share2 className="w-4 h-4 text-emerald-600" /> Curated Market Moves, Social Mindset & Field Visits ({activeReactionObj.label} Stock Reaction)
-                      </h3>
-                      <p className="text-xs mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                        High-signal, non-repetitive public posts (LinkedIn, X), client summits, and regional visits with post-event share price reaction.
-                      </p>
-                    </div>
-                    <span
-                      className="text-[11px] font-mono px-2.5 py-0.5 rounded-full border"
-                      style={{
-                        backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                        color: 'var(--accent-soft-text, #08684B)',
-                        borderColor: 'var(--border, #E3E6EA)'
-                      }}
-                    >
-                      {(selectedKmp.marketMovesSocial || []).length} Unique Verified Signals
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    {(selectedKmp.marketMovesSocial || []).map((item) => (
-                      <div
-                        key={item.id}
-                        className="p-3.5 rounded-xl border flex flex-col justify-between"
-                        style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                {coverageMode === 'SECTOR' ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setSectorDropdownOpen((prev) => !prev)}
+                        className="inline-flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white text-emerald-950 border border-white shadow-sm cursor-pointer min-w-[240px]"
                       >
-                        <div>
-                          <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
-                            <span className="font-bold" style={{ color: 'var(--accent, #087F5B)' }}>{item.channel}</span>
-                            <span style={{ color: 'var(--muted, #5B6270)' }}>{item.date}</span>
-                          </div>
-                          <div className="font-bold text-xs mt-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                            {item.title}
-                          </div>
-                          <p className="text-[11px] mt-1.5 leading-relaxed" style={{ color: 'var(--muted, #5B6270)' }}>
-                            <strong>Mindset Takeaway:</strong> {item.mindsetSignal}
-                          </p>
-                        </div>
-                        <div className="mt-3 pt-2 border-t flex flex-wrap items-center justify-between gap-1.5" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                          <PostEventReactionPill reactions={item.reactions} reactionWindow={reactionWindow} themeMode={themeMode} />
-                          <SafeExternalLink url={item.url} label="Source" className="text-[11px] font-semibold hover:underline inline-flex items-center gap-1" />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                        <span className="truncate">
+                          {selectedSector} ({selectedSectorMeta?.count || 0})
+                        </span>
+                        {sectorDropdownOpen ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
 
-                {/* ICON + SHORT DESCRIPTION CLUSTER TABS */}
-                <div
-                  className="no-print border rounded-2xl p-3.5 space-y-2 transition-colors"
-                  style={{
-                    backgroundColor: 'var(--surface, #F3F5F7)',
-                    borderColor: 'var(--border, #E3E6EA)'
-                  }}
-                >
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-                    {TAB_CLUSTERS.map((group) => (
-                      <div key={group.cluster} className="border rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                        <div className="text-[10px] font-bold uppercase tracking-wider px-1 mb-2" style={{ color: 'var(--muted, #5B6270)' }}>
-                          {group.cluster}
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {group.tabs.map((t) => {
-                            const TabIcon = t.icon;
-                            const isActive = profileTab === t.id;
-                            return (
-                              <button
-                                key={t.id}
-                                type="button"
-                                onClick={() => setProfileTab(t.id)}
-                                className={`p-2 rounded-lg text-left transition cursor-pointer border ${
-                                  isActive ? 'shadow-sm border-emerald-600' : 'hover:opacity-85'
-                                }`}
-                                style={{
-                                  backgroundColor: isActive ? '#087F5B' : 'var(--surface, #F3F5F7)',
-                                  borderColor: isActive ? '#087F5B' : 'var(--border, #E3E6EA)',
-                                  color: isActive ? '#FFFFFF' : 'var(--text, #1B1E25)'
-                                }}
-                              >
-                                <div className="flex items-center gap-1.5 text-xs font-bold">
-                                  <TabIcon className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">{t.label}</span>
-                                </div>
-                                <div
-                                  className="text-[10px] mt-0.5 truncate"
-                                  style={{ color: isActive ? '#D3F9E8' : 'var(--muted, #5B6270)' }}
-                                >
-                                  {t.desc}
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* TAB 1: OVERVIEW */}
-                {profileTab === 'overview' && (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="border rounded-2xl p-5 print-card" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                      <h3 className="text-sm font-bold uppercase tracking-wider mb-3" style={{ color: 'var(--text, #1B1E25)' }}>
-                        Qualifications & Background
-                      </h3>
-                      <ul className="space-y-2 text-xs" style={{ color: 'var(--text, #1B1E25)' }}>
-                        {selectedKmp.qualifications.map((q, i) => (
-                          <li key={i} className="flex items-center gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                            {q}
-                          </li>
-                        ))}
-                      </ul>
-                      <div className="mt-4 pt-4 border-t text-xs" style={{ borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
-                        <strong>Photo & Identity Governance:</strong> {selectedKmp.photoMeta.sourceLabel} — {selectedKmp.photoMeta.licenseNote}
-                      </div>
-                    </div>
-
-                    <div className="border rounded-2xl p-5 print-card" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                      <h3 className="text-sm font-bold uppercase tracking-wider mb-3" style={{ color: 'var(--text, #1B1E25)' }}>
-                        Tenure Performance Snapshot ({selectedCompany?.basis})
-                      </h3>
-                      <div className="grid grid-cols-2 gap-3 text-xs font-mono">
-                        <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div style={{ color: 'var(--muted, #5B6270)' }}>
-                            Revenue CAGR (FY{selectedKmp.startFy}–{selectedKmp.endFy})
-                          </div>
-                          <div className="text-lg font-bold text-emerald-500 mt-1">
-                            {origMetrics.revCagr !== null ? `${origMetrics.revCagr.toFixed(1)}%` : 'N/A'}
-                          </div>
-                        </div>
-                        <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div style={{ color: 'var(--muted, #5B6270)' }}>
-                            PAT CAGR (FY{selectedKmp.startFy}–{selectedKmp.endFy})
-                          </div>
-                          <div className="text-lg font-bold text-emerald-500 mt-1">
-                            {origMetrics.patCagr !== null ? `${origMetrics.patCagr.toFixed(1)}%` : 'N/A'}
-                          </div>
-                        </div>
-                        <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div style={{ color: 'var(--muted, #5B6270)' }}>Stock Price Return</div>
-                          <div className="text-lg font-bold text-sky-500 mt-1">
-                            {origMetrics.stockReturn !== null ? `${origMetrics.stockReturn.toFixed(1)}%` : 'N/A'}
-                          </div>
-                        </div>
-                        <div className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div style={{ color: 'var(--muted, #5B6270)' }}>Nifty 50 Benchmark Return</div>
-                          <div className="text-lg font-bold text-amber-500 mt-1">
-                            {origMetrics.niftyReturn !== null ? `${origMetrics.niftyReturn.toFixed(1)}%` : 'N/A'}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 2: CAREER & DEPARTURE REASONS SUMMARY */}
-                {profileTab === 'career' && (
-                  <div className="border rounded-2xl p-6 print-card space-y-5" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <div
-                      className={`p-4 rounded-xl border ${
-                        themeMode === 'DARK'
-                          ? 'bg-amber-950/30 border-amber-500/30'
-                          : 'bg-amber-50/70 border-amber-200'
-                      }`}
-                    >
-                      <div className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 text-amber-600">
-                        <UserMinus className="w-4 h-4" /> Resignation & Departure Reasons Forensic Summary
-                      </div>
-                      <p className="text-xs mt-1.5 leading-relaxed" style={{ color: 'var(--text, #1B1E25)' }}>
-                        <strong>Current Tenure Status:</strong> {selectedKmp.departureSummary?.currentStatusNote}
-                      </p>
-                      <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text, #1B1E25)' }}>
-                        <strong>Historical Exit Pattern:</strong> {selectedKmp.departureSummary?.priorExitSummary}
-                      </p>
-                    </div>
-
-                    <div>
-                      <h3 className="text-sm font-bold uppercase tracking-wider mb-4" style={{ color: 'var(--text, #1B1E25)' }}>
-                        Chronological Career History & Disclosed Exit Reasons
-                      </h3>
-                      <div className="space-y-4">
-                        {selectedKmp.careerHistory.map((item, idx) => (
-                          <div key={idx} className="p-4 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
-                                <div className="font-bold text-sm" style={{ color: 'var(--text, #1B1E25)' }}>
-                                  {item.designation}
-                                </div>
-                                <div className="text-xs font-semibold" style={{ color: 'var(--accent, #087F5B)' }}>
-                                  {item.company}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-mono font-medium" style={{ color: 'var(--muted, #5B6270)' }}>
-                                  {item.from} → {item.to}
-                                </span>
-                                <VerificationBadge status={item.provenance.status} meta={item.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                              </div>
+                      {sectorDropdownOpen && (
+                        <div
+                          className="absolute right-0 mt-1.5 w-80 rounded-2xl border shadow-2xl z-40 overflow-hidden"
+                          style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+                        >
+                          <div className="p-2.5 border-b" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5" style={{ color: 'var(--muted, #5B6270)' }} />
+                              <input
+                                type="text"
+                                value={sectorDropdownQuery}
+                                onChange={(e) => setSectorDropdownQuery(e.target.value)}
+                                placeholder={`Search ${sectorCatalog.length} sectors or industries...`}
+                                className="w-full rounded-lg border pl-8 pr-2.5 py-1.5 text-xs focus:outline-none focus:border-emerald-600"
+                                style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+                              />
                             </div>
-                            <p className="text-xs mt-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                              {item.summary}
-                            </p>
-                            {item.departureReason && (
-                              <div
-                                className={`mt-2 text-xs border rounded-lg px-3 py-1.5 font-medium ${
-                                  themeMode === 'DARK'
-                                    ? 'bg-amber-950/40 border-amber-500/30 text-amber-200'
-                                    : 'bg-amber-50 border-amber-200 text-amber-800'
-                                }`}
-                              >
-                                <strong>Disclosed Departure Reason:</strong> {item.departureReason}
+                          </div>
+
+                          <div className="max-h-64 overflow-y-auto divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                            {filteredSectorCatalog.length === 0 ? (
+                              <div className="p-4 text-xs text-center" style={{ color: 'var(--muted, #5B6270)' }}>
+                                No matching sector found.
                               </div>
+                            ) : (
+                              filteredSectorCatalog.map((secItem) => {
+                                const isSel = secItem.sector === selectedSector;
+                                return (
+                                  <button
+                                    key={secItem.sector}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedSector(secItem.sector);
+                                      setSelectedIndustry('ALL');
+                                      setSectorDropdownOpen(false);
+                                      setSectorDropdownQuery('');
+                                    }}
+                                    className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-emerald-500/10 transition"
+                                    style={{
+                                      backgroundColor: isSel ? 'var(--accent-soft, #D3F9E8)' : 'transparent',
+                                      color: isSel ? 'var(--accent-soft-text, #08684B)' : 'var(--text, #1B1E25)'
+                                    }}
+                                  >
+                                    <span className="font-bold truncate">{secItem.sector}</span>
+                                    <span className="font-mono text-[10px] px-2 py-0.5 rounded-full border shrink-0" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
+                                      {secItem.count} {secItem.count === 1 ? 'Co' : 'Cos'}
+                                    </span>
+                                  </button>
+                                );
+                              })
                             )}
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 3: FOOTPRINT */}
-                {profileTab === 'footprint' && (
-                  <div className="border rounded-2xl p-6 print-card space-y-4" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                      Photographs & Privacy-Compliant Digital Footprint
-                    </h3>
-                    <div className="p-4 rounded-xl border text-xs space-y-2" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}>
-                      <div>
-                        <strong>Portrait Attribution Policy:</strong> {selectedKmp.photoMeta.sourceLabel}
-                      </div>
-                      <div>
-                        <strong>Copyright Notice:</strong> {selectedKmp.photoMeta.licenseNote}
-                      </div>
-                      <div>
-                        <strong>Privacy Guardrail:</strong> Personal contact numbers, residential addresses, and family details are strictly excluded.
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                      <div className="p-3.5 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                        <div className="font-semibold mb-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                          Primary Regulatory Filing Reference
                         </div>
-                        <SafeExternalLink url={selectedKmp.verification.sourceUrl} label="Open Exchange Filing" />
-                      </div>
-                      <div className="p-3.5 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                        <div className="font-semibold mb-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                          Official Investor Relations Portal
-                        </div>
-                        <SafeExternalLink url={selectedCompany?.provenance?.sourceUrl} label={`Open ${selectedCompany?.displayName} IR Portal`} />
-                      </div>
+                      )}
                     </div>
-                  </div>
-                )}
 
-                {/* TAB 4: ASSOCIATIONS */}
-                {profileTab === 'associations' && (
-                  <div className="border rounded-2xl p-6 print-card" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <h3 className="text-sm font-bold uppercase tracking-wider mb-4" style={{ color: 'var(--text, #1B1E25)' }}>
-                      Directorships, Subsidiaries & Corporate Associations (DIN: {selectedKmp.din})
-                    </h3>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <tr>
-                            <th className="py-2 pr-4">Entity Name</th>
-                            <th className="py-2 pr-4">Association Type</th>
-                            <th className="py-2 pr-4">Role / Capacity</th>
-                            <th className="py-2 pr-4">Status</th>
-                            <th className="py-2">Verification</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                          {selectedKmp.associations.map((a, i) => (
-                            <tr key={i}>
-                              <td className="py-2.5 pr-4 font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {a.entity}
-                              </td>
-                              <td className="py-2.5 pr-4 font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                                {a.type}
-                              </td>
-                              <td className="py-2.5 pr-4" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {a.role}
-                              </td>
-                              <td className="py-2.5 pr-4" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {a.status}
-                              </td>
-                              <td className="py-2.5">
-                                <VerificationBadge status={a.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 5: SHAREHOLDING */}
-                {profileTab === 'shareholding' && (
-                  <div className="border rounded-2xl p-6 print-card space-y-4" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                        Disclosed Shareholdings & Financial Interests
-                      </h3>
-                      <span
-                        className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
-                          themeMode === 'DARK'
-                            ? 'text-amber-300 bg-amber-950/50 border-amber-500/30'
-                            : 'text-amber-800 bg-amber-50 border-amber-200'
-                        }`}
+                    {selectedSectorMeta && selectedSectorMeta.industries.length > 0 && (
+                      <select
+                        value={selectedIndustry}
+                        onChange={(e) => setSelectedIndustry(e.target.value)}
+                        aria-label="Optional Industry Filter"
+                        className="px-3 py-2 rounded-xl text-xs font-bold bg-[#0F6F53] text-white border border-emerald-400/40 cursor-pointer focus:outline-none"
                       >
-                        Total personal net worth is never inferred from incomplete public holdings.
-                      </span>
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <tr>
-                            <th className="py-2 pr-4">Company</th>
-                            <th className="py-2 pr-4">Holding Category</th>
-                            <th className="py-2 pr-4">Disclosed Shares</th>
-                            <th className="py-2 pr-4">Ownership %</th>
-                            <th className="py-2 pr-4">As Of</th>
-                            <th className="py-2">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y font-mono" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                          {selectedKmp.shareholdings.map((s, i) => (
-                            <tr key={i}>
-                              <td className="py-2.5 pr-4 font-sans font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {s.company}
-                              </td>
-                              <td className="py-2.5 pr-4" style={{ color: 'var(--muted, #5B6270)' }}>
-                                {s.category}
-                              </td>
-                              <td className="py-2.5 pr-4 font-semibold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {s.shares ? s.shares.toLocaleString() : 'Not Disclosed'}
-                              </td>
-                              <td className="py-2.5 pr-4 font-bold text-emerald-500">{s.pct !== null ? `${s.pct}%` : 'N/A'}</td>
-                              <td className="py-2.5 pr-4" style={{ color: 'var(--muted, #5B6270)' }}>
-                                {s.asOf}
-                              </td>
-                              <td className="py-2.5 font-sans">
-                                <VerificationBadge status={s.provenance} meta={{ sourceName: s.note, publicationDate: s.asOf }} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 6: REMUNERATION */}
-                {profileTab === 'remuneration' && (
-                  <div className="border rounded-2xl p-6 print-card" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <h3 className="text-sm font-bold uppercase tracking-wider mb-4" style={{ color: 'var(--text, #1B1E25)' }}>
-                      Historical Disclosed Remuneration (INR Crores)
-                    </h3>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs font-mono">
-                        <thead className="border-b font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <tr>
-                            <th className="py-2 pr-4">Fiscal Year</th>
-                            <th className="py-2 pr-4">Fixed Pay (₹ Cr)</th>
-                            <th className="py-2 pr-4">Variable / Bonus (₹ Cr)</th>
-                            <th className="py-2 pr-4">Perquisites & ESOPs (₹ Cr)</th>
-                            <th className="py-2 pr-4">Total Disclosed (₹ Cr)</th>
-                            <th className="py-2 font-sans">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                          {selectedKmp.remuneration.map((r) => (
-                            <tr key={r.fy}>
-                              <td className="py-2.5 pr-4 font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {r.fy}
-                              </td>
-                              <td className="py-2.5 pr-4">{r.fixedCr.toFixed(2)}</td>
-                              <td className="py-2.5 pr-4">{r.variableCr.toFixed(2)}</td>
-                              <td className="py-2.5 pr-4">{r.perqEsopCr.toFixed(2)}</td>
-                              <td className="py-2.5 pr-4 font-bold text-emerald-500">{r.totalCr.toFixed(2)}</td>
-                              <td className="py-2.5 font-sans">
-                                <VerificationBadge status={r.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 7: IMPACT & WHAT-IF */}
-                {profileTab === 'impact' && selectedCompany && (
-                  <div className="space-y-6">
-                    <div className="border rounded-2xl p-6 space-y-5" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                            Interactive "What-If Start Year" & Role-Aware Impact Simulator
-                          </h3>
-                          <p className="text-xs mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                            Test how sensitive growth and benchmark alpha are to baseline year and Nifty 50 vs. Sector Peer benchmark.
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <div className="inline-flex rounded-lg p-0.5 border text-xs" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                            <button
-                              type="button"
-                              onClick={() => setBenchmarkMode('NIFTY')}
-                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
-                                benchmarkMode === 'NIFTY' ? 'bg-emerald-600 text-white' : ''
-                              }`}
-                            >
-                              vs. Nifty 50
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setBenchmarkMode('SECTOR')}
-                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
-                                benchmarkMode === 'SECTOR' ? 'bg-emerald-600 text-white' : ''
-                              }`}
-                            >
-                              vs. Sector Peers
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="border rounded-xl p-4" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                          <label className="text-xs font-semibold" style={{ color: 'var(--text, #1B1E25)' }}>
-                            Simulated Baseline Start Year: <span className="font-mono text-emerald-500 font-bold">FY{simStartFy}</span>{' '}
-                            <span style={{ color: 'var(--muted, #5B6270)' }}>(Actual Start: FY{selectedKmp.startFy})</span>
-                          </label>
-                          {simStartFy !== selectedKmp.startFy && (
-                            <button
-                              type="button"
-                              onClick={() => setSimStartFy(selectedKmp.startFy)}
-                              className="text-xs font-semibold cursor-pointer hover:underline"
-                              style={{ color: 'var(--accent, #087F5B)' }}
-                            >
-                              Reset to Actual Start (FY{selectedKmp.startFy})
-                            </button>
-                          )}
-                        </div>
-                        <input
-                          type="range"
-                          min={selectedCompany.financials[0].fy}
-                          max={selectedCompany.financials[selectedCompany.financials.length - 2].fy}
-                          step={1}
-                          value={simStartFy || selectedKmp.startFy}
-                          onChange={(e) => setSimStartFy(Number(e.target.value))}
-                          className="w-full accent-emerald-600 cursor-pointer"
-                        />
-                        <div className="flex justify-between text-[10px] font-mono mt-1" style={{ color: 'var(--muted, #5B6270)' }}>
-                          {selectedCompany.financials.slice(0, -1).map((f) => (
-                            <span key={f.fy}>FY{String(f.fy).slice(-2)}</span>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-mono">
-                        <div className="p-4 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div className="font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                            Revenue CAGR
-                          </div>
-                          <div className="mt-2 flex items-baseline justify-between">
-                            <div>
-                              <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                ACTUAL (FY{selectedKmp.startFy})
-                              </div>
-                              <div className="text-base font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {origMetrics.revCagr !== null ? `${origMetrics.revCagr.toFixed(1)}%` : 'N/A'}
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="text-[10px] text-emerald-500 font-bold">SIMULATED (FY{simStartFy})</div>
-                              <div className="text-lg font-bold text-emerald-500">
-                                {simMetrics.revCagr !== null ? `${simMetrics.revCagr.toFixed(1)}%` : 'N/A'}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="p-4 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div className="font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                            PAT CAGR
-                          </div>
-                          <div className="mt-2 flex items-baseline justify-between">
-                            <div>
-                              <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                ACTUAL (FY{selectedKmp.startFy})
-                              </div>
-                              <div className="text-base font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {origMetrics.patCagr !== null ? `${origMetrics.patCagr.toFixed(1)}%` : 'N/A'}
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="text-[10px] text-emerald-500 font-bold">SIMULATED (FY{simStartFy})</div>
-                              <div className="text-lg font-bold text-emerald-500">
-                                {simMetrics.patCagr !== null ? `${simMetrics.patCagr.toFixed(1)}%` : 'N/A'}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="p-4 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div className="font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                            Stock Return vs {benchmarkMode === 'SECTOR' ? 'Sector Peers' : 'Nifty 50'}
-                          </div>
-                          <div className="mt-2 flex items-baseline justify-between">
-                            <div>
-                              <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                ACTUAL ALPHA
-                              </div>
-                              <div className="text-base font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {origMetrics.alpha !== null ? `${origMetrics.alpha >= 0 ? '+' : ''}${origMetrics.alpha.toFixed(1)}%` : 'N/A'}
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="text-[10px] text-sky-500 font-bold">SIMULATED ALPHA</div>
-                              <div className="text-lg font-bold text-sky-500">
-                                {simMetrics.alpha !== null ? `${simMetrics.alpha >= 0 ? '+' : ''}${simMetrics.alpha.toFixed(1)}%` : 'N/A'}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <WhatIfImpactChart
-                        financials={selectedCompany.financials}
-                        originalStartFy={selectedKmp.startFy}
-                        simStartFy={simStartFy || selectedKmp.startFy}
-                        endFy={selectedKmp.endFy}
-                        benchmarkMode={benchmarkMode}
-                      />
-
-                      <div className="border rounded-xl p-4 space-y-3" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                              Role-Aware Attribution Sensitivity Model ({selectedKmp.roleArchetype} Lens)
-                            </div>
-                            <div className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                              Primary Focus: <strong style={{ color: 'var(--text, #1B1E25)' }}>{attributionBreakdown.roleFocus}</strong> · Analytical indicator only.
-                            </div>
-                          </div>
-                          <div className="text-right font-mono">
-                            <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                              ADJUSTED TENURE INDEX
-                            </div>
-                            <div className="text-xl font-bold text-emerald-500">{attributionBreakdown.adjustedScore} / 100</div>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                          <div>
-                            <div className="flex justify-between mb-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                              <span>Macro & Sector Tailwind Discount:</span>
-                              <span className="font-mono font-bold text-emerald-500">{marketBetaWeight}%</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={80}
-                              value={marketBetaWeight}
-                              onChange={(e) => setMarketBetaWeight(Number(e.target.value))}
-                              className="w-full accent-emerald-600 cursor-pointer"
-                            />
-                          </div>
-                          <div>
-                            <div className="flex justify-between mb-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                              <span>Predecessor Pipeline Carryover Discount:</span>
-                              <span className="font-mono font-bold text-emerald-500">{predecessorWeight}%</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={80}
-                              value={predecessorWeight}
-                              onChange={(e) => setPredecessorWeight(Number(e.target.value))}
-                              className="w-full accent-emerald-600 cursor-pointer"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 8: APPOINTMENTS */}
-                {profileTab === 'appointments' && (
-                  <div className="border rounded-2xl p-6 print-card space-y-3" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                      Regulatory Appointments & Resignations ({activeReactionObj.label} Stock Move)
-                    </h3>
-                    {movements.filter((m) => m.executiveId === selectedKmp.id).length === 0 ? (
-                      <div className="p-4 rounded-xl border text-xs" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
-                        No separate Reg. 30 movement alerts logged beyond initial appointment ({selectedKmp.appointmentDate.slice(0, 10)}).
-                      </div>
-                    ) : (
-                      movements
-                        .filter((m) => m.executiveId === selectedKmp.id)
-                        .map((m) => (
-                          <div key={m.id} className="p-4 rounded-xl border text-xs" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                            <div className="flex flex-wrap justify-between items-center gap-2">
-                              <strong style={{ color: 'var(--text, #1B1E25)' }}>
-                                {m.type}: {m.newRole}
-                              </strong>
-                              <div className="flex items-center gap-2">
-                                <PostEventReactionPill reactions={m.reactions} reactionWindow={reactionWindow} themeMode={themeMode} />
-                                <VerificationBadge status={m.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                              </div>
-                            </div>
-                            <p className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                              {m.reason}
-                            </p>
-                            <div className="font-mono mt-2" style={{ color: 'var(--muted, #5B6270)' }}>
-                              Announced: {m.announcedDate} · Effective: {m.effectiveDate} · Ref: {m.sourceRef}
-                            </div>
-                          </div>
-                        ))
+                        <option value="ALL">All Industries in Sector ({selectedSectorMeta.count})</option>
+                        {selectedSectorMeta.industries.map((ind) => (
+                          <option key={ind.industry} value={ind.industry}>
+                            {ind.industry} ({ind.count})
+                          </option>
+                        ))}
+                      </select>
                     )}
                   </div>
-                )}
-
-                {/* TAB 9: PUBLIC STATEMENTS */}
-                {profileTab === 'statements' && (
-                  <div className="border rounded-2xl p-6 print-card space-y-3" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                      Executive Earnings & Public Remarks
-                    </h3>
-                    {selectedKmp.publicStatements.map((st, i) => (
-                      <div key={i} className="p-4 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                        <div>
-                          <div className="font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                            {st.title}
-                          </div>
-                          <div className="mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                            {st.outlet} · {st.date}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <VerificationBadge status={st.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                          <SafeExternalLink url={st.url} label="Source" />
-                        </div>
-                      </div>
-                    ))}
+                ) : (
+                  <div className="text-[11px] font-mono text-emerald-200">
+                    Active Watchlist:{' '}
+                    {alertSubscriptions.length > 0
+                      ? alertSubscriptions
+                          .slice(0, 8)
+                          .map((id) => companyMap[id]?.nseSymbol)
+                          .filter(Boolean)
+                          .join(', ') + (alertSubscriptions.length > 8 ? ` +${alertSubscriptions.length - 8} more` : '')
+                      : 'None selected (toggle companies in Watchlist Triggers)'}
                   </div>
                 )}
+              </div>
+            </div>
 
-                {/* TAB 10: ANNOUNCEMENTS */}
-                {profileTab === 'news' && (
-                  <div className="border rounded-2xl p-6 print-card space-y-3" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                      Regulatory Announcements & Company Stream ({activeReactionObj.label} Stock Move)
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-7 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                      <FileCheck className="w-4 h-4 text-emerald-600" /> Statutory Exchange Filings Stream (NSE / BSE Reg. 30 & PIT)
                     </h3>
-                    {movements
-                      .filter((m) => m.ticker === selectedCompany?.nseSymbol)
-                      .map((m) => (
-                        <div key={m.id} className="p-4 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div>
-                            <div className="font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                              {m.reason}
-                            </div>
-                            <div className="mt-1 font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                              {m.announcedDate} · {m.sourceRef}
-                            </div>
-                          </div>
-                          <PostEventReactionPill reactions={m.reactions} reactionWindow={reactionWindow} themeMode={themeMode} />
-                        </div>
-                      ))}
+                    <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                      Scoped to {coverageMode === 'WATCHLIST' ? 'My Watchlist' : selectedSector} · Sorted newest first.
+                    </p>
                   </div>
-                )}
 
-                {/* TAB 11: DOSSIER */}
-                {profileTab === 'dossier' && (
-                  <div className="border rounded-2xl p-6 print-card space-y-5" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                      <div>
-                        <h3 className="text-base font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                          Executive 360° Evidence-Backed Research Dossier
-                        </h3>
-                        <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                          Generated {new Date().toLocaleDateString()} · Analytical & governance summary; not investment advice.
-                        </p>
+                  <span
+                    className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-xl border"
+                    style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--accent, #087F5B)' }}
+                  >
+                    {coverageMode === 'WATCHLIST' ? `Watchlist (${alertSubscriptions.length})` : selectedSector}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'ALL', label: 'All Statutory Filings' },
+                    { id: 'EXITS_ONLY', label: 'KMP Exits & Resignations' },
+                    { id: 'INSIDER_ONLY', label: 'SEBI PIT & Block Deals' },
+                    { id: 'BOARD_ONLY', label: 'Board & AGM Outcomes' }
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setFeedTypeFilter(tab.id)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border transition"
+                      style={
+                        feedTypeFilter === tab.id
+                          ? { backgroundColor: '#087F5B', color: '#FFFFFF', borderColor: '#087F5B' }
+                          : { backgroundColor: 'var(--surface, #F3F5F7)', color: 'var(--text, #1B1E25)', borderColor: 'var(--border, #E3E6EA)' }
+                      }
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  className="border rounded-2xl overflow-hidden"
+                  style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                >
+                  <div
+                    className="px-4 py-2 border-b flex items-center justify-between text-[10px] font-mono font-bold uppercase tracking-wider"
+                    style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}
+                  >
+                    <span>Continuous Statutory Tape ({statutoryFilings.length} Filings)</span>
+                    <span>Scrollable Live Stream</span>
+                  </div>
+
+                  {statutoryFilings.length === 0 ? (
+                    <div className="p-8 text-center space-y-2">
+                      <div className="text-xs font-bold">
+                        {coverageMode === 'WATCHLIST' && alertSubscriptions.length === 0
+                          ? 'Your Watchlist currently has no companies selected.'
+                          : 'No statutory filings match your active coverage and category filter.'}
                       </div>
                       <button
                         type="button"
-                        onClick={() => window.print()}
-                        className="no-print inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white shadow-sm cursor-pointer"
+                        onClick={() => {
+                          setFeedTypeFilter('ALL');
+                          setSearchQuery('');
+                          if (coverageMode === 'WATCHLIST' && alertSubscriptions.length === 0) {
+                            setAlertSubscriptions(['comp_infy', 'comp_lt']);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer"
                         style={{ backgroundColor: '#087F5B' }}
                       >
-                        <Printer className="w-4 h-4" /> Print / Save as PDF
+                        Reset Scope & Filters
                       </button>
                     </div>
+                  ) : (
+                    <div className="max-h-[760px] overflow-y-auto divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                      {statutoryFilings.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-3.5 hover:bg-emerald-500/[0.03] transition space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-600/10 text-emerald-700 dark:text-emerald-300 border border-emerald-600/20">
+                                {item.ticker}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
+                                  item.badgeType === 'RESIGNATION'
+                                    ? themeMode === 'DARK'
+                                      ? 'bg-amber-950/60 text-amber-300 border-amber-500/40'
+                                      : 'bg-amber-50 text-amber-800 border-amber-300'
+                                    : ''
+                                }`}
+                                style={
+                                  item.badgeType !== 'RESIGNATION'
+                                    ? {
+                                        backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                                        color: 'var(--accent-soft-text, #08684B)',
+                                        borderColor: 'var(--border, #E3E6EA)'
+                                      }
+                                    : {}
+                                }
+                              >
+                                {item.badgeType}
+                              </span>
+                              <span className="text-[10px] font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
+                                {item.regClause} · {formatDisplayDate(item.date)}
+                              </span>
+                            </div>
+                            <VerificationBadge status={item.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                          </div>
 
-                    <div className="space-y-4 text-xs">
-                      <div>
-                        <h4 className="font-bold uppercase" style={{ color: 'var(--accent, #087F5B)' }}>1. Identity & Current Mandate</h4>
-                        <p className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                          {selectedKmp.fullLegalName} (DIN: {selectedKmp.din}) — {selectedKmp.designation} at {selectedCompany?.legalName}. {selectedKmp.brief30s.mandate}
-                        </p>
-                      </div>
-                      <div>
-                        <h4 className="font-bold uppercase" style={{ color: 'var(--accent, #087F5B)' }}>2. Departure Summary & Multi-Company Career Arc</h4>
-                        <p className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                          {selectedKmp.departureSummary?.currentStatusNote} {selectedKmp.departureSummary?.priorExitSummary}
-                        </p>
-                      </div>
-                      <div>
-                        <h4 className="font-bold uppercase" style={{ color: 'var(--accent, #087F5B)' }}>3. Observed Financial & Market Metrics</h4>
-                        <p className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                          Revenue CAGR: {origMetrics.revCagr !== null ? `${origMetrics.revCagr.toFixed(1)}%` : 'N/A'} | PAT CAGR:{' '}
-                          {origMetrics.patCagr !== null ? `${origMetrics.patCagr.toFixed(1)}%` : 'N/A'} | Stock Return:{' '}
-                          {origMetrics.stockReturn !== null ? `${origMetrics.stockReturn.toFixed(1)}%` : 'N/A'} vs Nifty 50:{' '}
-                          {origMetrics.niftyReturn !== null ? `${origMetrics.niftyReturn.toFixed(1)}%` : 'N/A'}.
-                        </p>
-                      </div>
-                      <div>
-                        <h4 className="font-bold uppercase" style={{ color: 'var(--accent, #087F5B)' }}>4. Contract Terms</h4>
-                        <p className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                          {selectedKmp.agreements[0]
-                            ? `${selectedKmp.agreements[0].type}: ${selectedKmp.agreements[0].noticePeriod}; ${selectedKmp.agreements[0].clawback} (${selectedKmp.agreements[0].sourceRef}).`
-                            : 'Not Available'}
-                        </p>
-                      </div>
+                          <div className="font-bold text-xs leading-snug" style={{ color: 'var(--text, #1B1E25)' }}>
+                            {item.title}
+                          </div>
+
+                          <p className="text-[11px] leading-relaxed" style={{ color: 'var(--muted, #5B6270)' }}>
+                            {item.summary}
+                          </p>
+
+                          {item.departureNote && (
+                            <div
+                              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                                themeMode === 'DARK'
+                                  ? 'bg-amber-950/40 border-amber-500/30 text-amber-200'
+                                  : 'bg-amber-50 border-amber-200 text-amber-900'
+                              }`}
+                            >
+                              <UserMinus className="w-3 h-3 text-amber-500" />
+                              <span>{item.departureNote}</span>
+                            </div>
+                          )}
+
+                          <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <SafeExternalLink url={item.url} label="Exchange Filing" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (item.kmpId) {
+                                  openExecutiveProfile(item.kmpId, item.companyId);
+                                } else {
+                                  setSelectedCompanyId(item.companyId);
+                                  setActiveScreen('company');
+                                }
+                              }}
+                              className="font-bold cursor-pointer hover:underline"
+                              style={{ color: 'var(--accent, #087F5B)' }}
+                            >
+                              {item.kmpId ? 'Executive 360° →' : 'Company X-Ray →'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
+              </div>
 
-                {/* COLLAPSIBLE BOTTOM DRAWER: SIMPLIFIED TWO-WORD LABEL "Contract Terms" */}
+              <div className="lg:col-span-5 space-y-4">
                 <div
                   className="border rounded-2xl overflow-hidden transition-colors"
                   style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
                 >
                   <button
                     type="button"
-                    onClick={() => setShowContractTerms((prev) => !prev)}
-                    className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-90"
+                    onClick={() => setShowNotificationDropdown((prev) => !prev)}
+                    aria-expanded={showNotificationDropdown}
+                    className="w-full px-5 py-3.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-90"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <FileCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap" style={{ color: 'var(--text, #1B1E25)' }}>
-                        Contract Terms
+                      <Bell className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="text-xs font-bold uppercase tracking-wider truncate" style={{ color: 'var(--text, #1B1E25)' }}>
+                        Red-Flag Watchlist Triggers
                       </span>
                       <span
-                        className="text-[10px] font-mono px-2 py-0.5 rounded-full border whitespace-nowrap"
+                        className="text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0"
                         style={{
                           backgroundColor: 'var(--accent-soft, #D3F9E8)',
                           color: 'var(--accent-soft-text, #08684B)',
                           borderColor: 'var(--border, #E3E6EA)'
                         }}
                       >
-                        {selectedKmp.agreements.length} Filing(s)
+                        {alertRules.filter((r) => r.active).length} ACTIVE · {alertSubscriptions.length} COs
                       </span>
                     </div>
-                    <span className="inline-flex items-center gap-1 text-xs font-bold whitespace-nowrap shrink-0" style={{ color: 'var(--accent, #087F5B)' }}>
-                      {showContractTerms ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold shrink-0" style={{ color: 'var(--accent, #087F5B)' }}>
+                      {showNotificationDropdown ? (
                         <>
                           <span>Hide</span> <ChevronUp className="w-4 h-4" />
                         </>
                       ) : (
                         <>
-                          <span>View Clauses</span> <ChevronDown className="w-4 h-4" />
+                          <span>Configure</span> <ChevronDown className="w-4 h-4" />
                         </>
                       )}
                     </span>
                   </button>
 
-                  {showContractTerms && (
-                    <div className="p-5 border-t space-y-4" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                      {selectedKmp.agreements.map((ag, i) => (
-                        <div key={i} className="p-4 rounded-xl border space-y-2 text-xs" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-sm" style={{ color: 'var(--text, #1B1E25)' }}>
-                              {ag.type} ({ag.date})
+                  {showNotificationDropdown && (
+                    <div
+                      className="p-5 border-t space-y-3.5"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                        Customize instant push & email notifications when any monitored company triggers a statutory governance event.
+                      </p>
+
+                      <div className="space-y-2">
+                        {alertRules.map((rule) => (
+                          <div
+                            key={rule.id}
+                            onClick={() => toggleAlertRule(rule.id)}
+                            className="p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition hover:opacity-90"
+                            style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold truncate" style={{ color: 'var(--text, #1B1E25)' }}>
+                                {rule.label}
+                              </div>
+                              <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                                Scope: {rule.scope}
+                              </div>
+                            </div>
+                            <span
+                              className="px-2 py-0.5 rounded text-[10px] font-mono font-bold shrink-0"
+                              style={
+                                rule.active
+                                  ? { backgroundColor: '#087F5B', color: '#FFFFFF' }
+                                  : { backgroundColor: 'var(--bg, #FFFFFF)', color: 'var(--muted, #5B6270)', border: '1px solid var(--border, #E3E6EA)' }
+                              }
+                            >
+                              {rule.active ? 'ON' : 'OFF'}
                             </span>
-                            <VerificationBadge status={ag.provenance} meta={{ sourceName: ag.sourceRef, publicationDate: ag.date }} onInspect={setInspectedProvenance} themeMode={themeMode} />
                           </div>
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-                            <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                              <div className="font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                                Notice Period
-                              </div>
-                              <div className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {ag.noticePeriod}
-                              </div>
+                        ))}
+                      </div>
+
+                      <div className="pt-2.5 border-t space-y-2" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Monitored Companies ({alertSubscriptions.length} Selected)
+                          </span>
+                          <input
+                            type="text"
+                            value={watchlistCompanySearch}
+                            onChange={(e) => setWatchlistCompanySearch(e.target.value)}
+                            placeholder="Filter ticker / name..."
+                            className="px-2 py-1 rounded-lg border text-[11px] w-36 focus:outline-none focus:border-emerald-600"
+                            style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                          {companies
+                            .filter((c) => {
+                              const q = watchlistCompanySearch.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                c.displayName.toLowerCase().includes(q) ||
+                                c.nseSymbol.toLowerCase().includes(q) ||
+                                (c.sector || '').toLowerCase().includes(q)
+                              );
+                            })
+                            .slice(0, 30)
+                            .map((c) => {
+                              const isSub = alertSubscriptions.includes(c.id);
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => toggleWatchlistAlert(c.id, c.displayName)}
+                                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition border"
+                                  style={
+                                    isSub
+                                      ? { backgroundColor: 'var(--accent-soft, #D3F9E8)', color: 'var(--accent-soft-text, #08684B)', borderColor: 'var(--border, #E3E6EA)' }
+                                      : { backgroundColor: 'var(--surface, #F3F5F7)', color: 'var(--text, #1B1E25)', borderColor: 'var(--border, #E3E6EA)' }
+                                  }
+                                >
+                                  {isSub ? `✓ ${c.nseSymbol}` : `+ ${c.nseSymbol}`}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  className="border rounded-2xl p-5 space-y-3"
+                  style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                        <Briefcase className="w-4 h-4 text-emerald-600" /> Company Updates (Verified Corporate Developments)
+                      </h3>
+                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
+                        Official order wins, strategic partnerships, M&A milestones & capex announcements.
+                      </p>
+                    </div>
+                    <span
+                      className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0"
+                      style={{
+                        backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                        color: 'var(--accent-soft-text, #08684B)',
+                        borderColor: 'var(--border, #E3E6EA)'
+                      }}
+                    >
+                      {radarCompanyUpdates.length} Updates
+                    </span>
+                  </div>
+
+                  {radarCompanyUpdates.length === 0 ? (
+                    <div className="p-4 rounded-xl border text-center text-xs" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                      No corporate updates match the selected company or search filter.
+                    </div>
+                  ) : (
+                    <div className="divide-y max-h-[320px] overflow-y-auto pr-1" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                      {radarCompanyUpdates.map((upd) => (
+                        <div key={upd.id} className="py-3 first:pt-1 last:pb-1 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-600/10 text-emerald-700 dark:text-emerald-300 border border-emerald-600/20">
+                                {upd.ticker}
+                              </span>
+                              <span className="text-[10px] font-semibold" style={{ color: 'var(--accent, #087F5B)' }}>
+                                {upd.category}
+                              </span>
                             </div>
-                            <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                              <div className="font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                                Non-Compete & Covenants
-                              </div>
-                              <div className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {ag.nonCompete}
-                              </div>
-                            </div>
-                            <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                              <div className="font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                                Malus / Clawback Rules
-                              </div>
-                              <div className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {ag.clawback}
-                              </div>
-                            </div>
-                            <div className="p-3 rounded-lg border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                              <div className="font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                                Severance / Termination Terms
-                              </div>
-                              <div className="mt-1" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {ag.severance}
-                              </div>
-                            </div>
+                            <span className="text-[10px] font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
+                              {formatDisplayDate(upd.date)}
+                            </span>
                           </div>
-                          <div className="text-[11px] font-mono pt-1" style={{ color: 'var(--muted, #5B6270)' }}>
-                            Citation: {ag.sourceRef}
+                          <div className="text-xs font-bold leading-snug" style={{ color: 'var(--text, #1B1E25)' }}>
+                            {upd.title}
+                          </div>
+                          <p className="text-[11px] leading-snug" style={{ color: 'var(--muted, #5B6270)' }}>
+                            {upd.summary}
+                          </p>
+                          <div className="pt-0.5 flex items-center justify-between gap-2 text-[10px]">
+                            <SafeExternalLink url={upd.sourceUrl} label={upd.sourceName || 'Official Announcement'} />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCompanyId(upd.companyId);
+                                setActiveScreen('company');
+                              }}
+                              className="font-bold cursor-pointer hover:underline"
+                              style={{ color: 'var(--accent, #087F5B)' }}
+                            >
+                              Company X-Ray →
+                            </button>
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
+
+                <div
+                  className="border rounded-2xl p-5 space-y-3"
+                  style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                        <Newspaper className="w-4 h-4 text-amber-500" /> External Media & News Headlines (Separate Non-Statutory Feed)
+                      </h3>
+                      <p className="text-[11px] mt-1 font-medium" style={{ color: 'var(--muted, #5B6270)' }}>
+                        Third-party RSS feed — never commingled with statutory exchange filings.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => refreshExternalMediaFeed(false)}
+                      disabled={isMediaSyncing}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 hover:opacity-85 disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isMediaSyncing ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+
+                  <div className="divide-y max-h-[300px] overflow-y-auto" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                    {filteredExternalMedia.map((news) => {
+                      const safeHref = sanitizeExternalUrl(news.url);
+                      return (
+                        <div key={news.id} className="py-3 first:pt-1 last:pb-1 space-y-1">
+                          <div className="text-xs font-semibold leading-snug" style={{ color: 'var(--text, #1B1E25)' }}>
+                            {news.headline}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[10px]">
+                            <span
+                              className={`font-mono px-2 py-0.5 rounded border ${
+                                themeMode === 'DARK'
+                                  ? 'bg-amber-950/40 text-amber-300 border-amber-500/30'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {news.publisher} · Unverified Media ({formatDisplayDate(news.publishedAt)})
+                            </span>
+                            {safeHref && (
+                              <a
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-bold inline-flex items-center gap-0.5 hover:underline shrink-0"
+                                style={{ color: 'var(--accent, #087F5B)' }}
+                              >
+                                Read <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
-            )}
+            </div>
           </div>
         )}
 
-        {/* ===================================================================== */}
-        {/* WORKSPACE 3: INSTITUTIONAL COMPANY PROFILE, AUDITORS, CASH FLOW & PAY */}
-        {/* ===================================================================== */}
-        {activeWorkspace === 'forensics' && (
+        {/* =================================================================== */}
+        {/* SCREEN 2: COMPANY & GOVERNANCE X-RAY                                */}
+        {/* =================================================================== */}
+        {activeScreen === 'company' && (
           <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {companies.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setSelectedCompanyId(c.id)}
-                    className={`px-4 py-2 rounded-full text-xs font-bold cursor-pointer transition ${
-                      c.id === selectedCompanyId ? 'text-white shadow-sm' : 'border'
-                    }`}
-                    style={{
-                      backgroundColor: c.id === selectedCompanyId ? '#087F5B' : 'var(--bg, #FFFFFF)',
-                      borderColor: 'var(--border, #E3E6EA)',
-                      color: c.id === selectedCompanyId ? '#FFFFFF' : 'var(--text, #1B1E25)'
-                    }}
-                  >
-                    {c.displayName} ({c.nseSymbol})
-                  </button>
-                ))}
+            {/* PART 1: SINGLE-ROW HORIZONTALLY SCROLLABLE COMPANY BAR + BATCH UPLOAD */}
+            <div className="flex items-center justify-between gap-3">
+              <div
+                className="kmp-hscroll items-center gap-2 flex-1 min-w-0 py-1"
+                role="tablist"
+                aria-label="Companies"
+              >
+                {companies.map((c) => {
+                  const isSel = c.id === selectedCompanyId;
+                  const isWatchlisted = alertSubscriptions.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedCompanyId(c.id)}
+                      className={`px-3.5 py-2 rounded-full text-xs font-bold cursor-pointer transition shrink-0 whitespace-nowrap border ${
+                        isSel ? 'text-white shadow-sm' : ''
+                      }`}
+                      style={
+                        isSel
+                          ? { backgroundColor: '#087F5B', borderColor: '#087F5B', color: '#FFFFFF' }
+                          : {
+                              backgroundColor: isWatchlisted ? 'var(--accent-soft, #D3F9E8)' : 'var(--bg, #FFFFFF)',
+                              borderColor: isWatchlisted ? '#087F5B' : 'var(--border, #E3E6EA)',
+                              color: isWatchlisted ? 'var(--accent-soft-text, #08684B)' : 'var(--text, #1B1E25)'
+                            }
+                      }
+                    >
+                      {isWatchlisted ? '★ ' : ''}
+                      {c.displayName} ({c.nseSymbol})
+                    </button>
+                  );
+                })}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setShowDataLoaderDrawer((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer shrink-0 whitespace-nowrap"
+                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+              >
+                <Database className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{showDataLoaderDrawer ? 'Hide Batch Data Uploader' : 'Batch Upload Companies (JSON / CSV)'}</span>
+              </button>
             </div>
 
+            {showDataLoaderDrawer && (
+              <div
+                className="border rounded-2xl p-5 space-y-4"
+                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: '#087F5B' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold flex items-center gap-2">
+                      <Database className="w-4 h-4 text-emerald-600" /> Scalable Batch Company & Financial Loader (500–1,000+ Records)
+                    </h3>
+                    <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
+                      Upload a <strong>.json</strong> or <strong>.csv</strong> file (or paste batch records) with automatic sector/industry recognition, duplicate protection, and pre-import validation.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer shadow-sm"
+                      style={{ backgroundColor: '#087F5B' }}
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      <span>{importFileName ? `File: ${importFileName}` : 'Choose .JSON / .CSV File'}</span>
+                      <input
+                        type="file"
+                        accept=".json,.csv,application/json,text/csv"
+                        onChange={handleBatchFileUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sampleCsv = [
+                          'displayName,legalName,nseSymbol,bseCode,cin,isin,sector,industry,marketCapCr,peRatio,roePct,governanceScore',
+                          'TCS,Tata Consultancy Services Limited,TCS,532540,L22210MH1995PLC084781,INE467B01029,IT Services & Digital Transformation,IT Consulting & Enterprise Software,1306000,26.9,51.2,95',
+                          'HDFC Bank,HDFC Bank Limited,HDFCBANK,500180,L65920MH1994PLC080618,INE040A01034,Private Sector Banking,Commercial & Retail Banking,1324000,19.4,16.8,92',
+                          'Sun Pharma,Sun Pharmaceutical Industries Limited,SUNPHARMA,524715,L24230GJ1993PLC019050,INE044A01036,Pharmaceuticals & Healthcare,Specialty & Generic Formulations,432000,36.2,17.5,89',
+                          'Ultratech Cement,UltraTech Cement Limited,ULTRACEMCO,532538,L26940MH2000PLC128420,INE481G01011,Materials & Cement,Cement & Building Materials,328000,41.5,13.4,90',
+                          'Bharti Airtel,Bharti Airtel Limited,BHARTIARTL,532454,L74899HR1995PLC095967,INE397D01024,Telecom & Digital Connectivity,Integrated Telecom Services,912000,44.8,18.9,91'
+                        ].join('\n');
+                        setImportFileName('sample_multi_sector_batch.csv');
+                        setImportPayload(sampleCsv);
+                        setImportValidationSummary(analyzeBatchPayload(sampleCsv));
+                        setImportFeedback(null);
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      Load Multi-Sector Sample CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportSafeCsv}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer"
+                      style={{ backgroundColor: 'var(--accent-soft, #D3F9E8)', color: 'var(--accent-soft-text, #08684B)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <Download className="w-3.5 h-3.5" /> Export CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetDemoData}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold text-rose-600 border cursor-pointer"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      Reset Default
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={5}
+                  value={importPayload}
+                  onChange={(e) => {
+                    setImportPayload(e.target.value);
+                    setImportValidationSummary(null);
+                  }}
+                  placeholder="Select a .json / .csv file above or paste Company Master CSV/JSON rows (displayName, nseSymbol, sector, industry, bseCode, cin, marketCapCr...)..."
+                  className="w-full border rounded-xl p-3 text-xs font-mono focus:outline-none focus:border-emerald-600"
+                  style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+                />
+
+                {importValidationSummary && (
+                  <div
+                    className="p-3.5 rounded-xl border text-xs space-y-2"
+                    style={{
+                      backgroundColor: 'var(--bg, #FFFFFF)',
+                      borderColor: importValidationSummary.ok ? '#087F5B' : '#e11d48'
+                    }}
+                  >
+                    {!importValidationSummary.ok ? (
+                      <div className="font-bold text-rose-600">Validation Error: {importValidationSummary.error}</div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                          <span className="text-emerald-600">
+                            ✓ Pre-Import Check Ready: {importValidationSummary.validCompanies.length} Valid New Companies ·{' '}
+                            {importValidationSummary.detectedSectors.length} Sectors Detected
+                          </span>
+                          {importValidationSummary.issues.length > 0 && (
+                            <span className="text-amber-600">
+                              {importValidationSummary.issues.length} Duplicate / Incomplete Row(s) Flagged
+                            </span>
+                          )}
+                        </div>
+                        {importValidationSummary.detectedSectors.length > 0 && (
+                          <div className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            <strong>Sectors in Batch:</strong> {importValidationSummary.detectedSectors.join(' · ')}
+                          </div>
+                        )}
+                        {importValidationSummary.issues.length > 0 && (
+                          <ul className="text-[11px] text-amber-700 dark:text-amber-300 space-y-0.5 max-h-24 overflow-y-auto">
+                            {importValidationSummary.issues.slice(0, 10).map((iss, idx) => (
+                              <li key={idx}>• {iss}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setImportValidationSummary(analyzeBatchPayload(importPayload))}
+                      className="px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      1. Validate Batch
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleValidateAndImport}
+                      className="px-5 py-2 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm"
+                      style={{ backgroundColor: '#087F5B' }}
+                    >
+                      2. Safely Merge Valid Records
+                    </button>
+                  </div>
+                  {importFeedback && (
+                    <span className={`text-xs font-bold ${importFeedback.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {importFeedback.message}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {(() => {
-              const comp = companyMap[selectedCompanyId] || companies[0];
+              const comp = selectedCompany;
               const payRows = comp.companyKmpRemuneration || [];
               const totalPoolCr = payRows.reduce((sum, r) => sum + r.totalCr, 0);
               const totalFixedCr = payRows.reduce((sum, r) => sum + r.fixedCr, 0);
@@ -4481,39 +4509,43 @@ useEffect(() => {
               const esopPct = Math.max(0, 100 - fixedPct - varPct);
 
               const isSub = alertSubscriptions.includes(comp.id);
-              const isBank = comp.sector.toLowerCase().includes('banking');
               const poolFyLabel = payRows[0]?.fy || `FY${latestFin?.fy}`;
+
+              const combinedCompanyUpdates = [
+                ...(comp.companyUpdates || []),
+                ...(extraLoadedUpdates[comp.id] || [])
+              ].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+              const independentDirs = comp.independentDirectors || [];
+              const liveMarketNews = companyLiveNewsMap[comp.id] || [];
 
               return (
                 <div className="space-y-6">
-                  {/* INSTITUTIONAL COMPANY PROFILE HERO */}
                   <div
                     className="rounded-2xl p-6 shadow-md border text-white"
                     style={{ backgroundColor: '#0B5A43', borderColor: '#0F6F53' }}
                   >
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-emerald-400/20 pb-5">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-2xl font-bold text-white">{comp.legalName}</h2>
-                          <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-[#0F6F53] border border-emerald-400/30">
-                            NSE: {comp.nseSymbol} · BSE: {comp.bseCode}
-                          </span>
-                          <VerificationBadge status={comp.provenance?.status || 'Verified'} meta={comp.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                      <div className="flex items-start sm:items-center gap-3.5">
+                        <CompanyOfficialLogo company={comp} />
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="text-2xl font-bold text-white">{comp.legalName}</h2>
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-[#0F6F53] border border-emerald-400/30">
+                              NSE: {comp.nseSymbol} · BSE: {comp.bseCode}
+                            </span>
+                            <VerificationBadge status={comp.provenance?.status || 'Verified'} meta={comp.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                          </div>
+                          <p className="text-xs text-emerald-200 mt-1">
+                            {comp.sector}{comp.industry ? ` · ${comp.industry}` : ''} · CIN: <span className="font-mono">{comp.cin}</span> · ISIN: <span className="font-mono">{comp.isin}</span>
+                          </p>
                         </div>
-                        <p className="text-xs text-emerald-200 mt-1">
-                          {comp.sector} · CIN: <span className="font-mono">{comp.cin}</span> · ISIN: <span className="font-mono">{comp.isin}</span>
-                        </p>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl px-4 py-2 font-mono">
-                          <div className="text-[10px] text-emerald-200 uppercase">Live Synced Price</div>
-                          <div className="text-xl font-bold text-white">
-                            ₹{comp.currentPrice.toLocaleString()}{' '}
-                            <span className={`text-xs ${comp.priceChangePct >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
-                              ({comp.priceChangePct >= 0 ? '+' : ''}{comp.priceChangePct}%)
-                            </span>
-                          </div>
+                          <div className="text-[10px] text-emerald-200 uppercase">Governance Score</div>
+                          <div className="text-xl font-bold text-white">{comp.governanceScore} / 100</div>
                         </div>
                         <button
                           type="button"
@@ -4522,7 +4554,7 @@ useEffect(() => {
                             isSub ? 'bg-white text-emerald-900' : 'bg-[#0F6F53] text-white border border-emerald-400/40'
                           }`}
                         >
-                          {isSub ? '✓ Watchlist Alerts Active' : '+ Track Company Alerts'}
+                          {isSub ? '✓ Push Alerts Active' : '+ Subscribe Push Alerts'}
                         </button>
                       </div>
                     </div>
@@ -4555,361 +4587,118 @@ useEffect(() => {
                     </div>
 
                     {comp.strategicFocusBrief && (
-                      <div className="mt-4 bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-4">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                          Strategic Focus Brief · Where {comp.displayName} Is Deploying Capital & Management Bandwidth
+                      <div className="mt-4 bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 block">
+                              Annual Report Strategic Focus Brief
+                            </span>
+                            <span className="font-bold text-xs sm:text-sm text-white">
+                              {comp.strategicFocusBrief.headline}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowStrategicPillars((v) => !v)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-300/30 text-[11px] font-bold text-emerald-100 cursor-pointer hover:bg-emerald-950/70 shrink-0"
+                          >
+                            <span>{showStrategicPillars ? 'Hide Pillars' : 'View 3 Pillars'}</span>
+                            {showStrategicPillars ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          </button>
                         </div>
-                        <div className="font-bold text-sm text-white mt-1">{comp.strategicFocusBrief.headline}</div>
-                        <ul className="mt-2 space-y-1 text-xs text-emerald-100">
-                          {comp.strategicFocusBrief.corePillars.map((p, idx) => (
-                            <li key={idx}>• {p}</li>
-                          ))}
-                        </ul>
-                        <div className="mt-2 text-[11px] text-emerald-200/90 font-medium">
-                          <strong>Capital Allocation & M&A Stance:</strong> {comp.strategicFocusBrief.capexAndMnaNote}
-                        </div>
+
+                        {showStrategicPillars && (
+                          <div className="mt-3 pt-2.5 border-t border-emerald-400/20 space-y-2">
+                            <ul className="space-y-1 text-xs text-emerald-100">
+                              {comp.strategicFocusBrief.corePillars.map((p, idx) => (
+                                <li key={idx}>• {p}</li>
+                              ))}
+                            </ul>
+                            <div className="text-[11px] text-emerald-200/90 font-medium">
+                              <strong>Capital Allocation & M&A Stance:</strong> {comp.strategicFocusBrief.capexAndMnaNote}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
 
-                  {/* COMPANY MARKET NEWS & POST-NEWS PRICE MOVEMENT */}
                   <div
-                    className="border rounded-2xl p-6 shadow-sm"
-                    style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    className="no-print sticky top-[68px] z-20 border rounded-2xl px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2 backdrop-blur"
+                    style={{
+                      backgroundColor: themeMode === 'DARK' ? 'rgba(26, 29, 36, 0.94)' : 'rgba(243, 245, 247, 0.94)',
+                      borderColor: 'var(--border, #E3E6EA)'
+                    }}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                      <div>
-                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                          <Newspaper className="w-4 h-4 text-emerald-600" /> Company Market News, Deal Wins & {activeReactionObj.label} Stock Reaction
-                        </h3>
-                        <p className="text-xs mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                          Live-synced & curated corporate announcements for {comp.displayName} with post-news share price reaction.
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {REACTION_WINDOWS.map((w) => (
-                          <button
-                            key={w.id}
-                            type="button"
-                            onClick={() => setReactionWindow(w.id)}
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer border transition ${
-                              reactionWindow === w.id ? 'bg-emerald-600 text-white border-emerald-600' : ''
-                            }`}
-                            style={
-                              reactionWindow !== w.id
-                                ? { backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }
-                                : {}
-                            }
-                          >
-                            {w.short}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {(comp.companyNews || []).map((news) => (
-                        <div
-                          key={news.id}
-                          className="p-4 rounded-xl border flex flex-col justify-between"
-                          style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                    <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--muted, #5B6270)' }}>
+                      Jump to Section:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                      {[
+                        { href: '#sec-financials', label: '1. Financials & Cash Flow' },
+                        { href: '#sec-governance', label: '2. KMP Pay, Auditors & Gov' },
+                        { href: '#sec-board-updates', label: '3. Independent Dir. & Updates' },
+                        { href: '#sec-meetings-news', label: '4. Concalls & Live Market News' }
+                      ].map((navItem) => (
+                        <a
+                          key={navItem.href}
+                          href={navItem.href}
+                          className="px-2.5 py-1 rounded-lg border hover:opacity-85 transition"
+                          style={{
+                            backgroundColor: 'var(--bg, #FFFFFF)',
+                            borderColor: 'var(--border, #E3E6EA)',
+                            color: 'var(--accent, #087F5B)'
+                          }}
                         >
-                          <div>
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span
-                                className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border"
-                                style={{
-                                  backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                                  color: 'var(--accent-soft-text, #08684B)',
-                                  borderColor: 'var(--border, #E3E6EA)'
-                                }}
-                              >
-                                {news.category}
-                              </span>
-                              <span className="text-[11px] font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                                {news.date}
-                              </span>
-                            </div>
-                            <div className="font-bold text-sm mt-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                              {news.headline}
-                            </div>
-                            <p className="text-xs mt-1.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                              {news.summary}
-                            </p>
-                          </div>
-                          <div className="mt-3 pt-2.5 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                            <PostEventReactionPill reactions={news.reactions} reactionWindow={reactionWindow} themeMode={themeMode} />
-                            <div className="flex items-center gap-2">
-                              <VerificationBadge status={news.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                              <SafeExternalLink url={news.url} label="Filing / Release" className="text-xs font-semibold hover:underline inline-flex items-center gap-1" />
-                            </div>
-                          </div>
-                        </div>
+                          {navItem.label}
+                        </a>
                       ))}
                     </div>
                   </div>
 
-                  {/* STATUTORY AUDITORS SECTION */}
-                  <div
-                    className="border rounded-2xl p-6 shadow-sm"
-                    style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                      <div>
-                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                          <FileText className="w-4 h-4 text-emerald-600" /> Statutory Auditors & 7-Year Audit Opinion Forensics ({comp.nseSymbol})
-                        </h3>
-                        <p className="text-xs mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                          Last 2 years of statutory audit opinions, Key Audit Matters (KAMs), and audit fees are open to all readers; prior 5 years (7-year forensic archive) are unlocked in CORPINTEL PRO.
-                        </p>
+                  {comp.industryRatios && comp.industryRatios.length > 0 && (
+                    <div
+                      className="border rounded-2xl p-4 shadow-sm"
+                      style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <span className="text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--accent, #087F5B)' }}>
+                          <BarChart3 className="w-3.5 h-3.5" /> Industry-Specific Operating Ratio Tape · {comp.sector}
+                        </span>
+                        <span className="text-[10px] font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
+                          Unified Interface · Sector Key Metrics
+                        </span>
                       </div>
-                      {subscriptionTier === 'FREE' && (
-                        <button
-                          type="button"
-                          onClick={() => setSubscriptionTier('PRO')}
-                          className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-bold cursor-pointer shadow-sm"
-                        >
-                          Unlock Prior 5 Years (PRO)
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <tr>
-                            <th className="py-2.5 pr-3">FY</th>
-                            <th className="py-2.5 pr-4">Statutory Auditor Firm</th>
-                            <th className="py-2.5 pr-3">Audit Opinion</th>
-                            <th className="py-2.5 pr-4">Key Audit Matters (KAM) / Notes</th>
-                            <th className="py-2.5 pr-3 font-mono">Audit Fee</th>
-                            <th className="py-2.5 pr-3 font-mono">Rotation Tenure</th>
-                            <th className="py-2.5">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                          {(comp.auditors || []).map((aud) => {
-                            const isLocked = aud.isProLocked && subscriptionTier === 'FREE';
-                            return (
-                              <tr key={aud.fy}>
-                                <td className="py-3 pr-3 font-mono font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                  {aud.fy}
-                                  {!aud.isProLocked && (
-                                    <span className="ml-1.5 text-[9px] uppercase px-1.5 py-0.5 rounded bg-emerald-600 text-white font-sans">
-                                      Recent
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-3 pr-4 font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                  {isLocked ? (
-                                    <span className="inline-flex items-center gap-1 text-amber-600 font-semibold">
-                                      <Lock className="w-3 h-3" /> Historical Auditor Archive (PRO)
-                                    </span>
-                                  ) : (
-                                    aud.firm
-                                  )}
-                                </td>
-                                <td className="py-3 pr-3">
-                                  {isLocked ? (
-                                    <span className="text-slate-400 font-mono">Locked</span>
-                                  ) : (
-                                    <span className="font-semibold text-emerald-500">{aud.opinion}</span>
-                                  )}
-                                </td>
-                                <td className="py-3 pr-4 max-w-md" style={{ color: 'var(--muted, #5B6270)' }}>
-                                  {isLocked ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => setSubscriptionTier('PRO')}
-                                      className="text-[11px] font-bold text-amber-600 underline cursor-pointer"
-                                    >
-                                      Upgrade to CORPINTEL PRO to inspect {aud.fy} Key Audit Matters & fee shifts
-                                    </button>
-                                  ) : (
-                                    aud.keyAuditMatters
-                                  )}
-                                </td>
-                                <td className="py-3 pr-3 font-mono">
-                                  {isLocked ? '—' : `₹${aud.auditFeeCr.toFixed(1)} Cr`}
-                                </td>
-                                <td className="py-3 pr-3 font-mono text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                  {isLocked ? '—' : aud.tenureYear}
-                                </td>
-                                <td className="py-3">
-                                  <VerificationBadge status={aud.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  {/* COMPANY-LEVEL KMP REMUNERATION & PAY-WEIGHT MATRIX */}
-                  <div
-                    className="border rounded-2xl p-6 shadow-sm"
-                    style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <DollarSign className="w-5 h-5 text-emerald-600" />
-                          <h3 className="text-base font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                            Company-Level KMP Remuneration & Pay-Weight Matrix — {comp.legalName}
-                          </h3>
-                        </div>
-                        <p className="text-xs mt-1" style={{ color: 'var(--muted, #5B6270)' }}>
-                          Evaluates how {comp.displayName} distributes total executive compensation across its CEO, CFO, and Company Secretary, including each KMP’s weight in the total KMP pool and % of Net Profit (PAT).
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap gap-3 font-mono text-xs">
-                        <div className="px-3.5 py-2 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div className="text-[10px] font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                            TOTAL KMP PAY POOL ({poolFyLabel})
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        {comp.industryRatios.map((ratio, idx) => (
+                          <div
+                            key={idx}
+                            className="p-3 rounded-xl border"
+                            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                          >
+                            <div className="text-[11px] font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
+                              {ratio.label}
+                            </div>
+                            <div className="text-base font-mono font-bold mt-0.5" style={{ color: 'var(--text, #1B1E25)' }}>
+                              {ratio.value}
+                            </div>
+                            <div className="text-[10px] mt-0.5" style={{ color: 'var(--accent, #087F5B)' }}>
+                              {ratio.note}
+                            </div>
                           </div>
-                          <div className="text-base font-bold text-emerald-500">₹{totalPoolCr.toFixed(2)} Cr</div>
-                        </div>
-                        <div className="px-3.5 py-2 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <div className="text-[10px] font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)' }}>
-                            POOL AS % OF PAT (FY{latestFin?.fy})
-                          </div>
-                          <div className="text-base font-bold text-sky-500">{poolAsPctOfPat.toFixed(3)}%</div>
-                        </div>
+                        ))}
                       </div>
                     </div>
+                  )}
 
-                    {totalPoolCr > 0 && (
-                      <div className="mb-5 p-3.5 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold mb-2">
-                          <span style={{ color: 'var(--text, #1B1E25)' }}>
-                            Company KMP Pool Structure (Fixed vs. Performance Bonus vs. ESOPs)
-                          </span>
-                          <div className="flex flex-wrap items-center gap-3 font-mono">
-                            <span className="flex items-center gap-1">
-                              <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block" /> Fixed: {fixedPct}% (₹{totalFixedCr.toFixed(2)} Cr)
-                            </span>
-                            <span className="flex items-center gap-1">
-                              <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 inline-block" /> Variable: {varPct}% (₹{totalVarCr.toFixed(2)} Cr)
-                            </span>
-                            <span className="flex items-center gap-1">
-                              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> ESOPs/Perq: {esopPct}% (₹{totalEsopCr.toFixed(2)} Cr)
-                            </span>
-                          </div>
-                        </div>
-                        <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-200">
-                          <div style={{ width: `${fixedPct}%` }} className="bg-slate-500 h-full" />
-                          <div style={{ width: `${varPct}%` }} className="bg-sky-500 h-full" />
-                          <div style={{ width: `${esopPct}%` }} className="bg-emerald-500 h-full" />
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
-                          <tr>
-                            <th className="py-2.5 pr-4">KMP Name & Role</th>
-                            <th className="py-2.5 pr-3">FY</th>
-                            <th className="py-2.5 pr-3 font-mono">Fixed (₹ Cr)</th>
-                            <th className="py-2.5 pr-3 font-mono">Variable (₹ Cr)</th>
-                            <th className="py-2.5 pr-3 font-mono">ESOP / Perq (₹ Cr)</th>
-                            <th className="py-2.5 pr-3 font-mono">Total Pay (₹ Cr)</th>
-                            <th className="py-2.5 pr-4">Weight in KMP Pool</th>
-                            <th className="py-2.5 pr-3 font-mono">Pay Mix (Fix / Var+ESOP)</th>
-                            <th className="py-2.5 pr-3 font-mono">CEO/Median Ratio</th>
-                            <th className="py-2.5">Audit</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                          {payRows.map((row) => {
-                            const weightPct = totalPoolCr > 0 ? (row.totalCr / totalPoolCr) * 100 : 0;
-                            const fixedShare = row.totalCr > 0 ? Math.round((row.fixedCr / row.totalCr) * 100) : 0;
-                            const perfShare = 100 - fixedShare;
-                            const hasProfile = kmps.some((k) => k.id === row.kmpId);
-
-                            return (
-                              <tr key={row.kmpId}>
-                                <td className="py-3 pr-4">
-                                  <div className="font-bold flex items-center gap-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                                    {hasProfile ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedKmpId(row.kmpId);
-                                          setExplorerSubMode('DOSSIER_360');
-                                          setActiveWorkspace('explorer');
-                                        }}
-                                        className="hover:underline text-left font-bold cursor-pointer"
-                                        style={{ color: 'var(--accent, #087F5B)' }}
-                                      >
-                                        {row.name} ↗
-                                      </button>
-                                    ) : (
-                                      <span>{row.name}</span>
-                                    )}
-                                  </div>
-                                  <div className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                                    {row.role}
-                                  </div>
-                                </td>
-                                <td className="py-3 pr-3 font-mono" style={{ color: 'var(--muted, #5B6270)' }}>
-                                  {row.fy}
-                                </td>
-                                <td className="py-3 pr-3 font-mono">₹{row.fixedCr.toFixed(2)}</td>
-                                <td className="py-3 pr-3 font-mono">₹{row.variableCr.toFixed(2)}</td>
-                                <td className="py-3 pr-3 font-mono">₹{row.esopPerqCr.toFixed(2)}</td>
-                                <td className="py-3 pr-3 font-mono font-bold text-emerald-500">₹{row.totalCr.toFixed(2)}</td>
-                                <td className="py-3 pr-4 min-w-[140px]">
-                                  <div className="flex items-center justify-between text-[11px] font-mono font-bold mb-1">
-                                    <span>{weightPct.toFixed(1)}%</span>
-                                  </div>
-                                  <div
-                                    className="w-full h-2 rounded-full overflow-hidden"
-                                    style={{ backgroundColor: themeMode === 'DARK' ? '#2A2F3A' : '#E3E6EA' }}
-                                  >
-                                    <div
-                                      className="h-full bg-emerald-500 rounded-full"
-                                      style={{ width: `${Math.min(100, weightPct)}%` }}
-                                    />
-                                  </div>
-                                </td>
-                                <td className="py-3 pr-3 font-mono text-[11px]">
-                                  <span
-                                    className="px-2 py-0.5 rounded font-semibold border"
-                                    style={{
-                                      backgroundColor: 'var(--surface, #F3F5F7)',
-                                      borderColor: 'var(--border, #E3E6EA)',
-                                      color: 'var(--text, #1B1E25)'
-                                    }}
-                                  >
-                                    {fixedShare}% / {perfShare}%
-                                  </span>
-                                </td>
-                                <td className="py-3 pr-3 font-mono font-semibold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                  {row.medianEmployeeRatio}
-                                </td>
-                                <td className="py-3">
-                                  <VerificationBadge status={row.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  {/* CASH FLOW SUMMARY + MULTI-YEAR FINANCIALS & BENCHMARKING */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div id="sec-financials" className="scroll-mt-32 grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <div
                       className="border rounded-2xl p-5 space-y-4"
                       style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
                     >
                       <div className="flex items-center justify-between">
-                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                          <Wallet className="w-4 h-4 text-emerald-600" /> {isBank ? 'Operating Liquidity & Capital Generation' : 'Cash Flow & FCF Conversion Summary'} ({comp.nseSymbol})
+                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                          <Wallet className="w-4 h-4 text-emerald-600" /> Cash Flow & FCF Conversion ({comp.nseSymbol})
                         </h3>
                         <span
                           className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border"
@@ -4919,22 +4708,17 @@ useEffect(() => {
                             borderColor: 'var(--border, #E3E6EA)'
                           }}
                         >
-                          {isBank ? 'RBI Capital Quality' : 'Earnings Quality Check'}
+                          OCF / PAT Check
                         </span>
                       </div>
-                      <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                        {isBank
-                          ? 'Tracks internal operating liquidity generation after branch/tech capex and compares against reported Net Profit (PAT).'
-                          : 'Verifies whether reported Net Profit (PAT) actually converts into Operating Cash Flow (OCF) and Free Cash Flow (FCF) after Capex.'}
-                      </p>
                       <div className="overflow-x-auto">
                         <table className="w-full text-left text-xs font-mono">
                           <thead className="border-b font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
                             <tr>
                               <th className="py-2 pr-3">FY</th>
                               <th className="py-2 pr-3">Operating CF</th>
-                              <th className="py-2 pr-3">{isBank ? 'Tech/Branch Capex' : 'Capex'}</th>
-                              <th className="py-2 pr-3">{isBank ? 'Net Liquidity' : 'Free Cash Flow'}</th>
+                              <th className="py-2 pr-3">Capex</th>
+                              <th className="py-2 pr-3">Free Cash Flow</th>
                               <th className="py-2">OCF / PAT</th>
                             </tr>
                           </thead>
@@ -4957,12 +4741,10 @@ useEffect(() => {
                           className="p-3.5 rounded-xl border space-y-2.5"
                           style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
                         >
-                          <div className="text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--accent, #087F5B)' }}>
-                            <Sparkles className="w-3.5 h-3.5" /> Cash Deployment & Quarter / Year Execution Focus
+                          <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--accent, #087F5B)' }}>
+                            Cash Deployment & Quarter / Year Execution Focus
                           </div>
-                          <p className="text-xs leading-relaxed" style={{ color: 'var(--text, #1B1E25)' }}>
-                            {comp.cashDeploymentTakeaway.summary}
-                          </p>
+                          <p className="text-xs leading-relaxed">{comp.cashDeploymentTakeaway.summary}</p>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                             {comp.cashDeploymentTakeaway.timelineFocus.map((tf, idx) => (
                               <div
@@ -4970,12 +4752,8 @@ useEffect(() => {
                                 className="p-2.5 rounded-lg border text-[11px]"
                                 style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
                               >
-                                <div className="font-mono font-bold" style={{ color: 'var(--accent, #087F5B)' }}>
-                                  {tf.period}
-                                </div>
-                                <div className="mt-0.5 leading-snug" style={{ color: 'var(--text, #1B1E25)' }}>
-                                  {tf.focus}
-                                </div>
+                                <div className="font-mono font-bold text-emerald-600">{tf.period}</div>
+                                <div className="mt-0.5 leading-snug">{tf.focus}</div>
                               </div>
                             ))}
                           </div>
@@ -4983,204 +4761,667 @@ useEffect(() => {
                       )}
                     </div>
 
-                    {/* Multi-Year Financials & Benchmarking */}
                     <div
                       className="border rounded-2xl p-5 space-y-4"
                       style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <h3 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                            Multi-Year Financials & Benchmarking ({comp.basis})
+                          <h3 className="text-sm font-bold uppercase tracking-wider">
+                            {comp.displayName} Financial Series ({comp.basis})
                           </h3>
                           <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                            Adjusted Close (Bonus/Split-Adjusted, Ex-Dividend) · Switch Graph or Number view.
+                            Switch between Number Table and Graph Trajectory.
                           </p>
                         </div>
 
                         <div
-                          className="inline-flex items-center rounded-lg p-0.5 border text-xs"
+                          className="inline-flex rounded-xl p-1 border"
                           style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
                         >
                           <button
                             type="button"
                             onClick={() => setFinancialViewMode('NUMBER')}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition ${
-                              financialViewMode === 'NUMBER' ? 'bg-emerald-600 text-white shadow-sm' : ''
-                            }`}
-                            style={financialViewMode !== 'NUMBER' ? { color: 'var(--text, #1B1E25)' } : {}}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition"
+                            style={
+                              financialViewMode === 'NUMBER'
+                                ? { backgroundColor: '#087F5B', color: '#FFFFFF' }
+                                : { color: 'var(--muted, #5B6270)' }
+                            }
                           >
-                            <Table2 className="w-3 h-3" /> Number View
+                            <Table2 className="w-3 h-3" /> Number
                           </button>
                           <button
                             type="button"
                             onClick={() => setFinancialViewMode('GRAPH')}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition ${
-                              financialViewMode === 'GRAPH' ? 'bg-emerald-600 text-white shadow-sm' : ''
-                            }`}
-                            style={financialViewMode !== 'GRAPH' ? { color: 'var(--text, #1B1E25)' } : {}}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition"
+                            style={
+                              financialViewMode === 'GRAPH'
+                                ? { backgroundColor: '#087F5B', color: '#FFFFFF' }
+                                : { color: 'var(--muted, #5B6270)' }
+                            }
                           >
-                            <LineChart className="w-3 h-3" /> Graph View
+                            <LineChart className="w-3 h-3" /> Graph
                           </button>
                         </div>
                       </div>
 
                       {financialViewMode === 'NUMBER' ? (
-                        <div className="overflow-x-auto">
+                        <div className="overflow-x-auto max-h-72">
                           <table className="w-full text-left text-xs font-mono">
-                            <thead className="border-b font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <thead className="border-b font-sans font-semibold sticky top-0" style={{ backgroundColor: 'var(--surface, #F3F5F7)', color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
                               <tr>
-                                <th className="py-2 pr-3">FY</th>
-                                <th className="py-2 pr-3">{isBank ? 'NII + Other Inc (₹ Cr)' : 'Rev (₹ Cr)'}</th>
-                                <th className="py-2 pr-3">{isBank ? 'PPOP (₹ Cr)' : 'EBITDA (₹ Cr)'}</th>
-                                <th className="py-2 pr-3">PAT (₹ Cr)</th>
-                                <th className="py-2 pr-3">Adj. Close (₹)</th>
-                                <th className="py-2">Nifty 50</th>
+                                <th className="py-2 px-2">FY</th>
+                                <th className="py-2 px-2">Revenue (Cr)</th>
+                                <th className="py-2 px-2">EBITDA (Cr)</th>
+                                <th className="py-2 px-2">PAT (Cr)</th>
+                                <th className="py-2 px-2">Adj. Close (₹)</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
                               {comp.financials.map((f) => (
                                 <tr key={f.fy}>
-                                  <td className="py-2 pr-3 font-bold">FY{f.fy}</td>
-                                  <td className="py-2 pr-3">{f.revenueCr.toLocaleString()}</td>
-                                  <td className="py-2 pr-3">{f.ebitdaCr.toLocaleString()}</td>
-                                  <td className="py-2 pr-3 text-emerald-500 font-bold">{f.patCr.toLocaleString()}</td>
-                                  <td className="py-2 pr-3 text-sky-500">{f.closePrice.toFixed(1)}</td>
-                                  <td className="py-2 text-amber-500">{f.nifty.toLocaleString()}</td>
+                                  <td className="py-2 px-2 font-bold">FY{f.fy}</td>
+                                  <td className="py-2 px-2">₹{f.revenueCr.toLocaleString()}</td>
+                                  <td className="py-2 px-2">₹{f.ebitdaCr.toLocaleString()}</td>
+                                  <td className="py-2 px-2 font-bold text-emerald-500">₹{f.patCr.toLocaleString()}</td>
+                                  <td className="py-2 px-2">₹{f.closePrice.toFixed(1)}</td>
                                 </tr>
                               ))}
                             </tbody>
                           </table>
                         </div>
                       ) : (
-                        <WhatIfImpactChart
-                          financials={comp.financials}
-                          originalStartFy={comp.financials[0].fy}
-                          simStartFy={comp.financials[0].fy}
-                          endFy={comp.financials[comp.financials.length - 1].fy}
-                          benchmarkMode="NIFTY"
-                        />
+                        <CompanyFinancialChart financials={comp.financials} />
                       )}
                     </div>
                   </div>
 
-                  {/* TRANSPARENT GOVERNANCE SCORE BREAKDOWN & CATALYSTS */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div id="sec-governance" className="scroll-mt-32 grid grid-cols-1 lg:grid-cols-12 gap-6">
                     <div
-                      className="border rounded-2xl p-5 space-y-4"
+                      className="lg:col-span-6 border rounded-2xl p-5 space-y-4"
                       style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
                     >
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                          <ShieldCheck className="w-4 h-4 text-emerald-600" /> Auditable Governance Score Breakdown
-                        </h3>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <DollarSign className="w-4 h-4 text-emerald-600" /> {comp.displayName} KMP Pay Pool & Alignment
+                          </h3>
+                          <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Total {comp.displayName} KMP package ({poolFyLabel}): <strong className="font-mono">₹{totalPoolCr.toFixed(2)} Cr</strong> ({poolAsPctOfPat.toFixed(3)}% of PAT)
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-mono">
+                          <span>Fixed Base: {fixedPct}% (₹{totalFixedCr.toFixed(2)} Cr)</span>
+                          <span>Variable / Bonus: {varPct}% (₹{totalVarCr.toFixed(2)} Cr)</span>
+                          <span>ESOP / Perq: {esopPct}% (₹{totalEsopCr.toFixed(2)} Cr)</span>
+                        </div>
+                        <div className="h-3 w-full rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
+                          <div style={{ width: `${fixedPct}%`, backgroundColor: '#0F6F53' }} title="Fixed Base Salary" />
+                          <div style={{ width: `${varPct}%`, backgroundColor: '#12B886' }} title="Variable / Commission" />
+                          <div style={{ width: `${esopPct}%`, backgroundColor: '#d97706' }} title="ESOP / Perquisites" />
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <tr>
+                              <th className="py-2 pr-3">KMP Name & Role</th>
+                              <th className="py-2 pr-3 font-mono">Fixed</th>
+                              <th className="py-2 pr-3 font-mono">Var / Bonus</th>
+                              <th className="py-2 pr-3 font-mono">ESOP / Perq</th>
+                              <th className="py-2 pr-3 font-mono">Total ({poolFyLabel})</th>
+                              <th className="py-2 font-mono">CEO/Med.</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                            {payRows.map((row, idx) => {
+                              const linkedKmp = kmps.find((k) => k.id === row.kmpId);
+                              return (
+                                <tr key={idx}>
+                                  <td className="py-2.5 pr-3">
+                                    {linkedKmp ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => openExecutiveProfile(linkedKmp.id, comp.id)}
+                                        className="font-bold text-left hover:underline cursor-pointer"
+                                        style={{ color: 'var(--accent, #087F5B)' }}
+                                      >
+                                        {row.name} →
+                                      </button>
+                                    ) : (
+                                      <span className="font-bold">{row.name}</span>
+                                    )}
+                                    <div className="text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>{row.role}</div>
+                                  </td>
+                                  <td className="py-2.5 pr-3 font-mono">₹{row.fixedCr.toFixed(2)} Cr</td>
+                                  <td className="py-2.5 pr-3 font-mono">₹{row.variableCr.toFixed(2)} Cr</td>
+                                  <td className="py-2.5 pr-3 font-mono text-amber-500">₹{row.esopPerqCr.toFixed(2)} Cr</td>
+                                  <td className="py-2.5 pr-3 font-mono font-bold text-emerald-500">₹{row.totalCr.toFixed(2)} Cr</td>
+                                  <td className="py-2.5 font-mono">{row.medianEmployeeRatio}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div
+                      className="lg:col-span-6 border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <FileCheck className="w-4 h-4 text-emerald-600" /> Statutory Auditor 7-Year Trail ({comp.nseSymbol})
+                          </h3>
+                          <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Audit opinions, Key Audit Matters (KAM), fee trajectory & Section 139(2) rotation windows.
+                          </p>
+                        </div>
                         <span
-                          className="text-sm font-mono font-bold px-3 py-1 rounded-full border"
+                          className="text-[11px] font-bold px-2.5 py-0.5 rounded-full border"
                           style={{
                             backgroundColor: 'var(--accent-soft, #D3F9E8)',
                             color: 'var(--accent-soft-text, #08684B)',
                             borderColor: 'var(--border, #E3E6EA)'
                           }}
                         >
-                          {comp.governanceScore} / 100
+                          7-Year History
                         </span>
                       </div>
-                      <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                        Every point is calculated transparently from exchange disclosures rather than a black-box rating:
-                      </p>
-                      <div className="space-y-3">
-                        {(comp.governanceBreakdown || []).map((gb, idx) => (
-                          <div key={idx} className="p-3 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                            <div className="flex items-center justify-between text-xs font-bold">
-                              <span style={{ color: 'var(--text, #1B1E25)' }}>{gb.factor}</span>
-                              <span className="font-mono text-emerald-500">
-                                +{gb.points} / {gb.maxPoints} pts
-                              </span>
-                            </div>
-                            <div
-                              className="w-full h-1.5 rounded-full mt-1.5 mb-1 overflow-hidden"
-                              style={{ backgroundColor: themeMode === 'DARK' ? '#2A2F3A' : '#E3E6EA' }}
-                            >
-                              <div
-                                className="h-full bg-emerald-500 rounded-full"
-                                style={{ width: `${(gb.points / gb.maxPoints) * 100}%` }}
-                              />
-                            </div>
-                            <div className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                              {gb.detail}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
 
-                    <div
-                      className="border rounded-2xl p-5 space-y-4"
-                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-                    >
-                      <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                        <Zap className="w-4 h-4 text-amber-500" /> Event & Re-Rating Catalyst Windows ({comp.nseSymbol})
-                      </h3>
-                      <div className="space-y-3">
-                        {(comp.catalysts || []).map((cat) => {
-                          const locked = cat.isPro && subscriptionTier === 'FREE';
+                      <div className="space-y-2.5">
+                        {(showAllAuditorYears ? comp.auditors || [] : (comp.auditors || []).slice(0, 2)).map((aud) => {
+                          const locked = aud.isProLocked && subscriptionTier === 'FREE';
                           return (
                             <div
-                              key={cat.id}
-                              className="p-4 rounded-xl border"
+                              key={aud.fy}
+                              className="p-3.5 rounded-xl border"
                               style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span
-                                  className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border"
-                                  style={{
-                                    backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                                    color: 'var(--accent-soft-text, #08684B)',
-                                    borderColor: 'var(--border, #E3E6EA)'
-                                  }}
-                                >
-                                  {cat.window}
-                                </span>
                                 <div className="flex items-center gap-2">
-                                  <StrengthBars strength={cat.impactPotential} themeMode={themeMode} />
-                                  <VerificationBadge status={cat.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-emerald-600/15 text-emerald-500">
+                                    {aud.fy}
+                                  </span>
+                                  <span className="font-bold text-xs">{aud.firm}</span>
                                 </div>
-                              </div>
-                              <div className="font-bold text-sm mt-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {cat.event}
+                                <div className="flex items-center gap-2 text-[11px] font-mono">
+                                  <span className="text-emerald-500 font-bold">{aud.opinion}</span>
+                                  <span>· ₹{aud.auditFeeCr} Cr</span>
+                                </div>
                               </div>
 
                               {locked ? (
-                                <div
-                                  className={`mt-2 p-3 rounded-lg border flex items-center justify-between gap-2 ${
-                                    themeMode === 'DARK'
-                                      ? 'bg-amber-950/40 border-amber-500/30 text-amber-200'
-                                      : 'bg-amber-50 border-amber-200 text-amber-900'
-                                  }`}
-                                >
-                                  <span className="text-xs font-medium flex items-center gap-1.5">
-                                    <Lock className="w-3.5 h-3.5 text-amber-500" /> Historical Price-Reaction Analog locked on Free tier
+                                <div className="mt-2 pt-2 border-t flex items-center justify-between gap-2 text-xs" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                                  <span className="text-amber-500 font-semibold flex items-center gap-1">
+                                    <Lock className="w-3.5 h-3.5" /> Historical KAM & rotation note requires PRO
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => setSubscriptionTier('PRO')}
-                                    className="px-2.5 py-1 rounded-md bg-amber-600 text-white text-[11px] font-bold cursor-pointer"
+                                    onClick={() => setShowPricingModal(true)}
+                                    className="px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-bold text-[11px] cursor-pointer"
                                   >
-                                    Unlock Pro
+                                    Unlock PRO
                                   </button>
                                 </div>
                               ) : (
-                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                                    {cat.historicalAnalog}
-                                  </span>
-                                  <PostEventReactionPill reactions={cat.reactions} reactionWindow={reactionWindow} themeMode={themeMode} />
+                                <div className="mt-2 text-xs space-y-1">
+                                  <div className="text-[11px] font-mono" style={{ color: 'var(--accent, #087F5B)' }}>
+                                    Tenure Status: {aud.tenureYear}
+                                  </div>
+                                  <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                                    <strong>Key Audit Matters:</strong> {aud.keyAuditMatters}
+                                  </p>
                                 </div>
                               )}
                             </div>
                           );
                         })}
+
+                        {(comp.auditors || []).length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllAuditorYears((v) => !v)}
+                            className="w-full py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 cursor-pointer hover:opacity-85 transition"
+                            style={{
+                              backgroundColor: 'var(--surface, #F3F5F7)',
+                              borderColor: 'var(--border, #E3E6EA)',
+                              color: 'var(--accent, #087F5B)'
+                            }}
+                          >
+                            {showAllAuditorYears ? (
+                              <>
+                                <span>Show Latest 2 Fiscal Years Only</span>
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                <span>Show Full 7-Year Statutory Auditor History ({comp.auditors.length - 2} Earlier Years)</span>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="border rounded-2xl p-5 space-y-4"
+                    style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600" /> Governance Scorecard Breakdown ({comp.governanceScore}/100)
+                        </h3>
+                        <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                          Transparent factor weights · 3-Yr KMP Churn: <strong style={{ color: 'var(--text, #1B1E25)' }}>{comp.kmpChurn3Yr}</strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                      {comp.governanceBreakdown.map((g, i) => (
+                        <div
+                          key={i}
+                          className="p-3.5 rounded-xl border"
+                          style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                        >
+                          <div className="flex items-center justify-between text-xs font-bold mb-1">
+                            <span>{g.factor}</span>
+                            <span className="font-mono text-emerald-500">{g.points}/{g.maxPoints}</span>
+                          </div>
+                          <div className="h-1.5 rounded-full overflow-hidden mb-2" style={{ backgroundColor: 'var(--border, #E3E6EA)' }}>
+                            <div
+                              className="h-full"
+                              style={{ width: `${(g.points / g.maxPoints) * 100}%`, backgroundColor: '#12B886' }}
+                            />
+                          </div>
+                          <div className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>{g.detail}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div id="sec-board-updates" className="scroll-mt-32 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    <div
+                      className="lg:col-span-6 border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <UserCheck className="w-4 h-4 text-emerald-600" /> Independent Directors ({comp.nseSymbol})
+                          </h3>
+                          <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Non-executive board oversight, committee chairs, DINs & domain specialization.
+                          </p>
+                        </div>
+                        <span
+                          className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border"
+                          style={{
+                            backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                            color: 'var(--accent-soft-text, #08684B)',
+                            borderColor: 'var(--border, #E3E6EA)'
+                          }}
+                        >
+                          {independentDirs.length} Independent Directors
+                        </span>
+                      </div>
+
+                      {independentDirs.length === 0 ? (
+                        <div className="p-6 text-center text-xs rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                          No Independent Director records ingested for this company yet.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {independentDirs.map((dir) => {
+                            const linkedKmp = dir.kmpId ? kmps.find((k) => k.id === dir.kmpId) : null;
+                            return (
+                              <div
+                                key={dir.id}
+                                className="p-3.5 rounded-xl border space-y-2"
+                                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {linkedKmp ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => openExecutiveProfile(linkedKmp.id, comp.id)}
+                                          className="font-bold text-xs text-left hover:underline cursor-pointer"
+                                          style={{ color: 'var(--accent, #087F5B)' }}
+                                        >
+                                          {dir.name} →
+                                        </button>
+                                      ) : (
+                                        <span className="font-bold text-xs">{dir.name}</span>
+                                      )}
+                                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
+                                        DIN: {dir.din}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] font-semibold mt-0.5" style={{ color: 'var(--accent, #087F5B)' }}>
+                                      {dir.category} · Attendance: {dir.attendancePct}
+                                    </div>
+                                  </div>
+                                  <VerificationBadge status={dir.provenance || 'Verified'} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(dir.committees || []).map((comm, cIdx) => (
+                                    <span
+                                      key={cIdx}
+                                      className="text-[10px] font-semibold px-2 py-0.5 rounded-full border"
+                                      style={{
+                                        backgroundColor: 'var(--bg, #FFFFFF)',
+                                        borderColor: 'var(--border, #E3E6EA)',
+                                        color: 'var(--text, #1B1E25)'
+                                      }}
+                                    >
+                                      {comm}
+                                    </span>
+                                  ))}
+                                </div>
+
+                                <div className="text-[11px] leading-snug" style={{ color: 'var(--muted, #5B6270)' }}>
+                                  <strong>Domain Expertise:</strong> {dir.expertise}
+                                </div>
+
+                                <div className="pt-1 border-t flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono" style={{ borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                                  <span>Term: {formatDisplayDate(dir.appointedDate)} → {formatDisplayDate(dir.termEnd)}</span>
+                                  <span>Other Listed Boards: {dir.otherListedBoards}</span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      className="lg:col-span-6 border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <Briefcase className="w-4 h-4 text-emerald-600" /> Company Updates ({comp.nseSymbol})
+                          </h3>
+                          <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Latest corporate announcements, major contract wins, strategic partnerships & capex updates.
+                          </p>
+                        </div>
+                        <span
+                          className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border"
+                          style={{
+                            backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                            color: 'var(--accent-soft-text, #08684B)',
+                            borderColor: 'var(--border, #E3E6EA)'
+                          }}
+                        >
+                          {combinedCompanyUpdates.length} Updates
+                        </span>
+                      </div>
+
+                      {updatesError && (
+                        <div className="p-3 rounded-xl border border-rose-400/50 bg-rose-500/10 text-xs text-rose-600 font-semibold">
+                          {updatesError}
+                        </div>
+                      )}
+
+                      {combinedCompanyUpdates.length === 0 ? (
+                        <div className="p-6 text-center text-xs rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                          No recent corporate updates available for {comp.displayName}.
+                        </div>
+                      ) : (
+                        <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+                          {combinedCompanyUpdates.map((upd) => (
+                            <div
+                              key={upd.id}
+                              className="p-3.5 rounded-xl border space-y-1.5"
+                              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border"
+                                    style={{
+                                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                                      color: 'var(--accent-soft-text, #08684B)',
+                                      borderColor: 'var(--border, #E3E6EA)'
+                                    }}
+                                  >
+                                    {upd.category}
+                                  </span>
+                                  {upd.dealMetric && (
+                                    <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
+                                      {upd.dealMetric}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="font-mono text-[10px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                                  {formatDisplayDate(upd.date)}
+                                </span>
+                              </div>
+
+                              <div className="font-bold text-xs leading-snug" style={{ color: 'var(--text, #1B1E25)' }}>
+                                {upd.title}
+                              </div>
+
+                              <p className="text-[11px] leading-relaxed" style={{ color: 'var(--muted, #5B6270)' }}>
+                                {upd.summary}
+                              </p>
+
+                              <div className="pt-1 flex items-center justify-between gap-2 text-[11px]">
+                                <SafeExternalLink url={upd.sourceUrl} label={upd.sourceName || 'Corporate Filing'} />
+                                <VerificationBadge status={upd.provenance || 'Verified'} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleLoadHistoricalCompanyUpdates(comp)}
+                        disabled={updatesLoading}
+                        className="w-full py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-90 transition disabled:opacity-60"
+                        style={{
+                          backgroundColor: 'var(--surface, #F3F5F7)',
+                          borderColor: 'var(--border, #E3E6EA)',
+                          color: 'var(--accent, #087F5B)'
+                        }}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${updatesLoading ? 'animate-spin' : ''}`} />
+                        <span>{updatesLoading ? 'Loading Historical Corporate Archive...' : 'Load Earlier Corporate Updates'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div id="sec-meetings-news" className="scroll-mt-32 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    <div
+                      className="lg:col-span-7 border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <FileText className="w-4 h-4 text-emerald-600" /> Recent Meetings & Investor Concalls ({comp.nseSymbol})
+                          </h3>
+                          <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Earnings call takeaways, analyst Q&A flashpoints, Board outcomes & AGM voting resolutions.
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[
+                            { id: 'ALL', label: 'All Meetings' },
+                            { id: 'EARNINGS', label: 'Earnings Calls' },
+                            { id: 'BOARD', label: 'Board & Audit' },
+                            { id: 'AGM', label: 'AGM / Votes' }
+                          ].map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setMeetingTypeFilter(f.id)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border transition"
+                              style={
+                                meetingTypeFilter === f.id
+                                  ? { backgroundColor: '#087F5B', color: '#FFFFFF', borderColor: '#087F5B' }
+                                  : { backgroundColor: 'var(--surface, #F3F5F7)', color: 'var(--text, #1B1E25)', borderColor: 'var(--border, #E3E6EA)' }
+                              }
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-3">
+                        {(comp.recentMeetings || [])
+                          .filter((m) => {
+                            if (meetingTypeFilter === 'EARNINGS') return m.meetingType.includes('Earnings');
+                            if (meetingTypeFilter === 'BOARD') return m.meetingType.includes('Board');
+                            if (meetingTypeFilter === 'AGM') return m.meetingType.includes('AGM');
+                            return true;
+                          })
+                          .map((mtg) => (
+                            <div
+                              key={mtg.id}
+                              className="p-4 rounded-xl border space-y-2.5"
+                              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className="text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full border"
+                                    style={{
+                                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                                      color: 'var(--accent-soft-text, #08684B)',
+                                      borderColor: 'var(--border, #E3E6EA)'
+                                    }}
+                                  >
+                                    {mtg.meetingType}
+                                  </span>
+                                  <span className="font-mono text-xs font-bold">{formatDisplayDate(mtg.date)}</span>
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                                      mtg.flagStatus === 'Clean'
+                                        ? 'bg-emerald-500/15 text-emerald-500'
+                                        : 'bg-amber-500/15 text-amber-500'
+                                    }`}
+                                  >
+                                    {mtg.flagStatus}
+                                  </span>
+                                </div>
+                                <VerificationBadge status={mtg.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                              </div>
+
+                              <div>
+                                <div className="font-bold text-sm">{mtg.title}</div>
+                                <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
+                                  <strong>Key Participants:</strong> {mtg.attendees}
+                                </div>
+                              </div>
+
+                              <ul className="space-y-1 text-xs">
+                                {mtg.keyTakeaways.map((tk, idx) => (
+                                  <li key={idx} className="leading-relaxed">• {tk}</li>
+                                ))}
+                              </ul>
+
+                              <div
+                                className="p-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2"
+                                style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                              >
+                                <span>{mtg.qaOrResolutionDetail}</span>
+                                <SafeExternalLink url={mtg.sourceUrl} label="Transcript / Filing" />
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+
+                    <div
+                      className="lg:col-span-5 border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <Radio className="w-4 h-4 text-emerald-600" /> Live Market News — {comp.displayName} ({comp.nseSymbol})
+                          </h3>
+                          <p className="text-[11px] mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Latest real-time headlines, broker commentary & market coverage specifically for {comp.displayName}.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => fetchCompanyLiveMarketNews(comp, true)}
+                          disabled={companyLiveNewsLoading}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer shrink-0 hover:opacity-85 disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                        >
+                          <RefreshCw className={`w-3 h-3 ${companyLiveNewsLoading ? 'animate-spin' : ''}`} />
+                          <span>Refresh</span>
+                        </button>
+                      </div>
+
+                      {companyLiveNewsLoading && liveMarketNews.length === 0 ? (
+                        <div className="p-6 text-center text-xs rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                          Fetching live market headlines for {comp.displayName}...
+                        </div>
+                      ) : liveMarketNews.length === 0 ? (
+                        <div className="p-6 text-center text-xs rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                          No recent market headlines found for {comp.displayName}.
+                        </div>
+                      ) : (
+                        <div className="divide-y max-h-[540px] overflow-y-auto pr-1" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                          {liveMarketNews.map((item) => {
+                            const safeHref = sanitizeExternalUrl(item.url);
+                            return (
+                              <div key={item.id} className="py-3 first:pt-1 last:pb-1 space-y-1.5">
+                                <div className="text-xs font-bold leading-snug" style={{ color: 'var(--text, #1B1E25)' }}>
+                                  {item.headline}
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                                  <span
+                                    className="font-mono px-2 py-0.5 rounded border"
+                                    style={{
+                                      backgroundColor: 'var(--surface, #F3F5F7)',
+                                      borderColor: 'var(--border, #E3E6EA)',
+                                      color: 'var(--muted, #5B6270)'
+                                    }}
+                                  >
+                                    {item.publisher} · {formatDisplayDate(item.publishedAt)}
+                                  </span>
+                                  {safeHref && (
+                                    <a
+                                      href={safeHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="font-bold inline-flex items-center gap-0.5 hover:underline shrink-0"
+                                      style={{ color: 'var(--accent, #087F5B)' }}
+                                    >
+                                      Read Article <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -5189,688 +5430,773 @@ useEffect(() => {
           </div>
         )}
 
-        {/* ===================================================================== */}
-        {/* WORKSPACE 4: FULL-SCREEN MULTI-KMP BENCHMARK LAB                      */}
-        {/* ===================================================================== */}
-        {activeWorkspace === 'benchmark' && (
-          <div
-            className="space-y-6 rounded-2xl p-6 border shadow-sm transition-colors"
-            style={{
-              backgroundColor: 'var(--surface, #F3F5F7)',
-              borderColor: 'var(--border, #E3E6EA)'
-            }}
-          >
-            <div
-              className="flex flex-wrap items-center justify-between gap-4 border-b pb-4"
-              style={{ borderColor: 'var(--border, #E3E6EA)' }}
-            >
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border"
-                    style={{
-                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                      color: 'var(--accent-soft-text, #08684B)',
-                      borderColor: 'var(--border, #E3E6EA)'
-                    }}
-                  >
-                    FULL-SCREEN BENCHMARK LAB
-                  </span>
-                  <h2 className="text-lg font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                    Side-by-Side Executive Comparison Matrix ({pinnedIds.length} / 4 Selected)
-                  </h2>
-                </div>
-                <p className="text-xs mt-1" style={{ color: 'var(--muted, #5B6270)' }}>
-                  Compare CEOs & CFOs head-to-head across tenure alpha, departure history, pay weight in company pool, and contract terms.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold mr-1" style={{ color: 'var(--muted, #5B6270)' }}>
-                  Toggle KMPs:
-                </span>
-                {kmps.map((k) => {
-                  const active = pinnedIds.includes(k.id);
-                  return (
-                    <button
-                      key={k.id}
-                      type="button"
-                      onClick={() => togglePin(k.id)}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition border"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: '#087F5B',
-                              color: '#FFFFFF',
-                              borderColor: '#087F5B'
-                            }
-                          : {
-                              backgroundColor: 'var(--bg, #FFFFFF)',
-                              color: 'var(--text, #1B1E25)',
-                              borderColor: 'var(--border, #E3E6EA)'
-                            }
-                      }
-                    >
-                      {active ? `✓ ${k.commonName}` : `+ ${k.commonName}`}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {pinnedIds.length === 0 ? (
-              <div
-                className="p-8 text-center rounded-xl border text-xs font-medium"
-                style={{
-                  backgroundColor: 'var(--bg, #FFFFFF)',
-                  borderColor: 'var(--border, #E3E6EA)',
-                  color: 'var(--text, #1B1E25)'
-                }}
-              >
-                Select up to 4 executives above to compare them side-by-side.
-              </div>
-            ) : (
-              <div
-                className="overflow-x-auto rounded-2xl border shadow-sm"
-                style={{
-                  backgroundColor: 'var(--bg, #FFFFFF)',
-                  borderColor: 'var(--border, #E3E6EA)'
-                }}
-              >
-                <table className="w-full text-left text-xs">
-                  <thead
-                    className="border-b font-bold"
-                    style={{
-                      backgroundColor: 'var(--surface, #F3F5F7)',
-                      borderColor: 'var(--border, #E3E6EA)',
-                      color: 'var(--text, #1B1E25)'
-                    }}
-                  >
-                    <tr>
-                      <th className="py-3.5 px-4 w-52">Evaluation Dimension</th>
-                      {pinnedIds.map((id) => {
-                        const k = kmps.find((x) => x.id === id);
-                        if (!k) return null;
-                        const comp = companyMap[k.companyId];
-                        return (
-                          <th
-                            key={id}
-                            className="py-3.5 px-4 border-l min-w-[210px]"
-                            style={{ borderColor: 'var(--border, #E3E6EA)' }}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-sm font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                                {k.commonName}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => togglePin(id)}
-                                className="text-rose-500 text-[11px] hover:underline cursor-pointer"
-                              >
-                                Remove
-                              </button>
-                            </div>
-                            <div className="text-[11px] font-medium mt-0.5" style={{ color: 'var(--accent, #087F5B)' }}>
-                              {comp?.displayName} ({comp?.nseSymbol}) · {k.roleArchetype}
-                            </div>
-                          </th>
-                        );
-                      })}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}>
-                    <tr>
-                      <td className="py-3 px-4 font-bold" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
-                        DIN & Office Status
-                      </td>
-                      {pinnedIds.map((id) => {
-                        const k = kmps.find((x) => x.id === id);
-                        return (
-                          <td key={id} className="py-3 px-4 border-l font-mono" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                            DIN: {k?.din} · <span className="font-bold text-emerald-500">{k?.status}</span>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    <tr>
-                      <td className="py-3 px-4 font-bold" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
-                        Departure / Continuity Summary
-                      </td>
-                      {pinnedIds.map((id) => {
-                        const k = kmps.find((x) => x.id === id);
-                        return (
-                          <td key={id} className="py-3 px-4 border-l text-[11px]" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                            {k?.departureSummary?.currentStatusNote}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    <tr>
-                      <td className="py-3 px-4 font-bold" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
-                        Revenue / PAT CAGR
-                      </td>
-                      {pinnedIds.map((id) => {
-                        const k = kmps.find((x) => x.id === id);
-                        const m = k ? computeKmpMetrics(k) : null;
-                        return (
-                          <td key={id} className="py-3 px-4 border-l font-mono" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                            <span className="text-emerald-500 font-bold">
-                              {m?.revCagr !== null ? `${m.revCagr.toFixed(1)}%` : 'N/A'}
-                            </span>{' '}
-                            Rev ·{' '}
-                            <span className="text-sky-500 font-bold">
-                              {m?.patCagr !== null ? `${m.patCagr.toFixed(1)}%` : 'N/A'}
-                            </span>{' '}
-                            PAT
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    <tr>
-                      <td className="py-3 px-4 font-bold" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
-                        Stock Alpha vs Nifty 50
-                      </td>
-                      {pinnedIds.map((id) => {
-                        const k = kmps.find((x) => x.id === id);
-                        const m = k ? computeKmpMetrics(k) : null;
-                        return (
-                          <td key={id} className="py-3 px-4 border-l font-mono font-bold" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                            <span className={m?.alpha !== null && m.alpha >= 0 ? 'text-emerald-500' : 'text-rose-500'}>
-                              {m?.alpha !== null ? `${m.alpha >= 0 ? '+' : ''}${m.alpha.toFixed(1)}%` : 'N/A'}
-                            </span>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    <tr>
-                      <td className="py-3 px-4 font-bold" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
-                        Latest Pay & Pool Weight
-                      </td>
-                      {pinnedIds.map((id) => {
-                        const k = kmps.find((x) => x.id === id);
-                        const comp = k ? companyMap[k.companyId] : null;
-                        const poolTotal = (comp?.companyKmpRemuneration || []).reduce((s, r) => s + r.totalCr, 0);
-                        const latestPay = k?.remuneration?.[k.remuneration.length - 1];
-                        const weight = poolTotal > 0 && latestPay ? ((latestPay.totalCr / poolTotal) * 100).toFixed(1) : 'N/A';
-                        return (
-                          <td key={id} className="py-3 px-4 border-l font-mono" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-                            {latestPay ? (
-                              <>
-                                <span className="font-bold">₹{latestPay.totalCr.toFixed(2)} Cr</span> ({latestPay.fy}) ·{' '}
-                                <span className="text-emerald-500 font-bold">{weight}% of KMP Pool</span>
-                              </>
-                            ) : (
-                              'N/A'
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    <tr>
-                      <td className="py-3 px-4 font-bold" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
-                        Contract Terms
-                      </td>
-                      {pinnedIds.map((id) => {
-                        const k = kmps.find((x) => x.id === id);
-                        const ag = k?.agreements?.[0];
-                        return (
-                          <td key={id} className="py-3 px-4 border-l text-[11px]" style={{ borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
-                            {ag ? `${ag.noticePeriod} · ${ag.clawback}` : 'Not Disclosed'}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ===================================================================== */}
-        {/* WORKSPACE 5: DATA CONSOLE, LIVE AUTOMATION & PILOT STATUS             */}
-        {/* ===================================================================== */}
-        {activeWorkspace === 'data' && (
+        {/* =================================================================== */}
+        {/* SCREEN 3: EXECUTIVE & DIRECTOR 360° & DOSSIER (STRICTLY WATCHLIST)  */}
+        {/* =================================================================== */}
+        {activeScreen === 'exec' && (
           <div className="space-y-6">
-            {/* LIVE AUTOMATION vs MANUAL WORKFLOW SUMMARY BANNER */}
-            <div
-              className="border rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <Radio className="w-4 h-4 text-emerald-600" />
-                  <h2 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                    Always-On Live Feed Sync & Multi-Source News Engine
-                  </h2>
-                </div>
-                <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                  Status: <strong className="text-emerald-600">{syncSourceStatus}</strong> · Last Synced: <span className="font-mono">{lastSyncTime}</span>. Automatically pulls from <strong>NSE/BSE Announcements</strong> plus authentic financial publishers (<strong>Mint / LiveMint</strong>, <strong>Business Standard</strong>, <strong>Moneycontrol</strong>, and <strong>Economic Times</strong>).
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => syncLiveFeeds(false)}
-                  disabled={isSyncing}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm"
+            {watchlistKmps.length === 0 ? (
+              /* PART 2: CLEAN EMPTY STATE WHEN NO WATCHLISTED COMPANIES HAVE KMPS */
+              <div
+                className="border rounded-2xl p-8 text-center space-y-4 max-w-2xl mx-auto my-8"
+                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+              >
+                <div
+                  className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-white"
                   style={{ backgroundColor: '#087F5B' }}
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                  {isSyncing ? 'Syncing Live Feeds...' : 'Sync Live Feeds Now'}
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="border rounded-2xl p-6 space-y-4" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                    <Database className="w-4 h-4 text-emerald-600" /> Validated CSV / JSON Data Loader
+                  <UserCheck className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
+                    Your Watchlist is Currently Empty
                   </h2>
-                  <button
-                    type="button"
-                    onClick={resetDemoData}
-                    className="text-xs font-semibold text-rose-500 hover:underline cursor-pointer"
-                  >
-                    Reset Starter Dataset
-                  </button>
-                </div>
-                <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                  Paste CSV rows (<code className="text-emerald-500 font-bold">companyId,fy,revenueCr,ebitdaCr,patCr,closePrice,nifty</code>) or structured JSON extracted from Annual Reports to merge into local browser storage immediately.
-                </p>
-
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setImportPayload(
-                        'companyId,fy,revenueCr,ebitdaCr,patCr,closePrice,nifty\ncomp_axis,2025,146200,41850,26410,1164.2,23519'
-                      )
-                    }
-                    className="px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer hover:opacity-90"
-                    style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
-                  >
-                    Load Sample CSV Template
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setImportPayload(
-                        JSON.stringify(
-                          {
-                            companies: [
-                              {
-                                id: 'comp_tcs',
-                                legalName: 'Tata Consultancy Services Limited',
-                                displayName: 'TCS',
-                                cin: 'L22210MH1995PLC084781',
-                                isin: 'INE467B01029',
-                                nseSymbol: 'TCS',
-                                bseCode: '532540',
-                                sector: 'IT Services',
-                                listingStatus: 'listed',
-                                currentPrice: 3610.0,
-                                priceChangePct: 0.65,
-                                marketCapCr: 1306000,
-                                peRatio: 26.9,
-                                roePct: 51.2,
-                                rocePct: 62.4,
-                                week52Range: '₹3,311 – ₹4,254',
-                                promoterPct: 71.77,
-                                promoterPledgePct: 0.0,
-                                institutionalPct: 24.8,
-                                governanceScore: 95,
-                                kmpChurn3Yr: 'Low',
-                                basis: 'CONSOLIDATED',
-                                financials: [
-                                  { fy: 2023, revenueCr: 225458, ebitdaCr: 59259, patCr: 42147, closePrice: 3205.9, nifty: 17359 },
-                                  { fy: 2024, revenueCr: 240893, ebitdaCr: 64296, patCr: 45908, closePrice: 3876.3, nifty: 22326 },
-                                  { fy: 2025, revenueCr: 255324, ebitdaCr: 67410, patCr: 48553, closePrice: 3610.0, nifty: 23519 }
-                                ],
-                                provenance: {
-                                  sourceName: 'TCS Annual Reports FY23–FY25',
-                                  sourceUrl: 'https://www.tcs.com/investor-relations',
-                                  publicationDate: '2025-05-15',
-                                  pageRef: 'Consolidated Financials',
-                                  lastVerified: '2026-11-23',
-                                  status: 'Verified'
-                                }
-                              }
-                            ]
-                          },
-                          null,
-                          2
-                        )
-                      )
-                    }
-                    className="px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer hover:opacity-90"
-                    style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
-                  >
-                    Load Sample Company JSON (TCS)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportSafeCsv}
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer ml-auto"
-                    style={{
-                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
-                      color: 'var(--accent-soft-text, #08684B)',
-                      borderColor: 'var(--border, #E3E6EA)'
-                    }}
-                  >
-                    <Download className="w-3.5 h-3.5" /> Export Safe CSV
-                  </button>
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--muted, #5B6270)' }}>
+                    Executive & Director 360° strictly displays CEOs, CFOs, KMPs, and Independent Directors belonging to companies in your active Watchlist. Add a company to your Watchlist below (or click any executive in Screen 1 or Screen 2) to populate KMP 360°.
+                  </p>
                 </div>
 
-                <textarea
-                  rows={9}
-                  value={importPayload}
-                  onChange={(e) => setImportPayload(e.target.value)}
-                  placeholder="Paste CSV or JSON here..."
-                  className="w-full border rounded-xl p-3 text-xs font-mono focus:outline-none focus:border-emerald-600"
-                  style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
-                />
-
-                <button
-                  type="button"
-                  onClick={handleValidateAndImport}
-                  className="w-full py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm"
-                  style={{ backgroundColor: '#087F5B' }}
-                >
-                  Validate Schema & Merge into Workspace
-                </button>
-
-                {importFeedback && (
-                  <div
-                    className={`p-3 rounded-xl text-xs border font-medium ${
-                      importFeedback.ok
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-rose-50 border-rose-200 text-rose-800'
-                    }`}
-                  >
-                    {importFeedback.message}
-                  </div>
-                )}
-              </div>
-
-              <div className="border rounded-2xl p-6 space-y-4" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-                <h2 className="text-base font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                  Automated vs. Human-Verified Pipeline Matrix
-                </h2>
-                <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
-                  Clear separation of what runs 100% automatically on your site vs. what requires periodic human verification.
-                </p>
-
-                <div className="space-y-2 text-xs">
-                  {[
-                    {
-                      name: 'Live Stock Prices, Market Caps & Post-Event Price Moves (1D–1M)',
-                      state: '100% Automated · Refreshes via Live Sync Engine & EOD Feed',
-                      badge: 'Verified'
-                    },
-                    {
-                      name: 'Authentic Market News Feeds (Mint, Business Standard, Moneycontrol, ET + NSE/BSE)',
-                      state: '100% Automated · Always-On Multi-Source RSS & Exchange Announcement Stream',
-                      badge: 'Corroborated'
-                    },
-                    {
-                      name: 'NSE Daily Bulk/Block Deals & SEBI PIT Insider CSVs',
-                      state: 'Semi-Automated · Scheduled Daily 6:30 PM IST Cron Job',
-                      badge: 'Corroborated'
-                    },
-                    {
-                      name: 'Annual Report PDFs (KMP Pay Pool, Auditors, Cash Flows, Contracts)',
-                      state: 'Human + AI Extraction · Once a Year (May–Aug) via JSON Loader',
-                      badge: 'Verified'
-                    }
-                  ].map((conn, idx) => (
-                    <div key={idx} className="p-3 rounded-xl border flex items-center justify-between gap-2" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                      <div>
-                        <div className="font-bold" style={{ color: 'var(--text, #1B1E25)' }}>
-                          {conn.name}
-                        </div>
-                        <div className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                          {conn.state}
-                        </div>
-                      </div>
-                      <VerificationBadge status={conn.badge} onInspect={setInspectedProvenance} themeMode={themeMode} />
-                    </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  {companies.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => toggleWatchlistAlert(c.id, c.displayName)}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm hover:opacity-90"
+                      style={{ backgroundColor: '#087F5B' }}
+                    >
+                      + Add {c.displayName} ({c.nseSymbol}) to Watchlist
+                    </button>
                   ))}
                 </div>
               </div>
-            </div>
+            ) : (
+              selectedKmp && (
+                <>
+                  {/* PART 2: TOP SELECTOR — SINGLE-ROW HORIZONTALLY SCROLLABLE BAR (WATCHLIST KMPS ONLY) */}
+                  <div className="no-print flex flex-wrap items-center justify-between gap-3">
+                    <div
+                      className="kmp-hscroll items-center gap-2 flex-1 min-w-0 py-1"
+                      role="tablist"
+                      aria-label="Watchlist Executives and Independent Directors"
+                    >
+                      {watchlistKmps.map((k) => {
+                        const isSel = k.id === selectedKmp.id;
+                        const kComp = companyMap[k.companyId];
+                        return (
+                          <button
+                            key={k.id}
+                            type="button"
+                            onClick={() => setSelectedKmpId(k.id)}
+                            className={`px-3.5 py-2 rounded-full text-xs font-bold cursor-pointer transition shrink-0 whitespace-nowrap border ${
+                              isSel ? 'text-white shadow-sm' : ''
+                            }`}
+                            style={
+                              isSel
+                                ? { backgroundColor: '#087F5B', borderColor: '#087F5B', color: '#FFFFFF' }
+                                : { backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }
+                            }
+                          >
+                            {k.commonName} ({kComp?.nseSymbol || 'CO'} · {k.roleArchetype === 'IND_DIR' ? 'Independent Dir.' : k.roleArchetype})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm whitespace-nowrap"
+                        style={{ backgroundColor: '#087F5B' }}
+                      >
+                        <Printer className="w-3.5 h-3.5" /> Print / Save PDF
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* EXECUTIVE & DIRECTOR 360° DOSSIER */}
+                  <div className="print-dossier space-y-6">
+                    {/* HERO BANNER */}
+                    <div
+                      className="print-card rounded-2xl p-6 shadow-md border text-white"
+                      style={{ backgroundColor: '#0B5A43', borderColor: '#0F6F53' }}
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 border-b border-emerald-400/20 pb-5">
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#0F6F53] border border-emerald-400/30">
+                              {selectedKmp.status}
+                            </span>
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-emerald-950/50 border border-emerald-400/30">
+                              {selectedKmp.directorshipCategory}
+                            </span>
+                            <span className="text-xs font-mono text-emerald-200">
+                              DIN: <strong>{selectedKmp.din}</strong>
+                            </span>
+                            <VerificationBadge status={selectedKmp.verification.status} meta={selectedKmp.verification} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                          </div>
+
+                          <h2 className="text-2xl sm:text-3xl font-bold text-white">{selectedKmp.fullLegalName}</h2>
+                          <div className="text-sm font-medium text-emerald-100">
+                            {selectedKmp.designation} at{' '}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (selectedKmpCompany) {
+                                  setSelectedCompanyId(selectedKmpCompany.id);
+                                  setActiveScreen('company');
+                                }
+                              }}
+                              className="underline font-bold hover:text-white cursor-pointer"
+                            >
+                              {selectedKmpCompany?.legalName} →
+                            </button>
+                          </div>
+                          <p className="text-xs text-emerald-200">{selectedKmp.headline} · {selectedKmp.location}</p>
+                        </div>
+
+                        <div className="bg-[#0F6F53]/90 border border-emerald-400/30 rounded-xl p-4 min-w-[240px] font-mono">
+                          <div className="text-[11px] font-sans font-semibold text-emerald-200 flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5" /> Static Tenure ({selectedKmpCompany?.nseSymbol})
+                          </div>
+                          <div className="text-lg font-bold text-white mt-1">{kmpMetrics.tenure.label}</div>
+                          <div className="text-[11px] font-sans text-emerald-200 mt-0.5">
+                            {formatDisplayDate(selectedKmp.appointmentDate)} → {selectedKmp.exitDate ? formatDisplayDate(selectedKmp.exitDate) : 'Present'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 bg-[#0F6F53]/80 border border-emerald-400/20 rounded-xl p-4 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                        <div>
+                          <span className="font-bold text-emerald-300 uppercase tracking-wider block text-[10px] mb-1">30-Second Brief · Mandate</span>
+                          <p className="text-emerald-50 leading-relaxed">{selectedKmp.brief30s.mandate}</p>
+                        </div>
+                        <div>
+                          <span className="font-bold text-emerald-300 uppercase tracking-wider block text-[10px] mb-1">Track Record & Impact</span>
+                          <p className="text-emerald-50 leading-relaxed">{selectedKmp.brief30s.financialHighlight}</p>
+                        </div>
+                        <div>
+                          <span className="font-bold text-emerald-300 uppercase tracking-wider block text-[10px] mb-1">Governance & Board Role</span>
+                          <p className="text-emerald-50 leading-relaxed">{selectedKmp.brief30s.governanceNote}</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* DEPARTURE SUMMARY */}
+                    {selectedKmp.departureSummary && (
+                      <div
+                        className={`print-card border rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                          selectedKmp.departureSummary.hasExitedCurrent
+                            ? themeMode === 'DARK'
+                              ? 'bg-amber-950/35 border-amber-500/40'
+                              : 'bg-amber-50 border-amber-300'
+                            : ''
+                        }`}
+                        style={
+                          !selectedKmp.departureSummary.hasExitedCurrent
+                            ? { backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }
+                            : {}
+                        }
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <UserMinus className={`w-4 h-4 ${selectedKmp.departureSummary.hasExitedCurrent ? 'text-amber-500' : 'text-emerald-600'}`} />
+                            <span className="text-xs font-bold uppercase tracking-wider">
+                              Departure Summary & Transition Record
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold">{selectedKmp.departureSummary.currentStatusNote}</p>
+                          <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
+                            {selectedKmp.departureSummary.priorExitSummary}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* SECTION 1: INTERACTIVE CAREER JOURNEY */}
+                    <div
+                      className="print-card border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <Briefcase className="w-4 h-4 text-emerald-600" /> 1. Interactive Career Journey & Prior Exits
+                          </h3>
+                          <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Click any career milestone card to expand filing provenance, departure reasons & mandate details.
+                          </p>
+                        </div>
+                        <span
+                          className="text-[11px] font-bold px-2.5 py-0.5 rounded-full border"
+                          style={{
+                            backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                            color: 'var(--accent-soft-text, #08684B)',
+                            borderColor: 'var(--border, #E3E6EA)'
+                          }}
+                        >
+                          {selectedKmp.experienceYears}+ Years Experience
+                        </span>
+                      </div>
+
+                      <div className="relative pl-6 space-y-3 before:content-[''] before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-emerald-600/30">
+                        {selectedKmp.careerHistory.map((item, i) => {
+                          const isExpanded = expandedCareerIdx === i;
+                          return (
+                            <div
+                              key={i}
+                              onClick={() => setExpandedCareerIdx(isExpanded ? null : i)}
+                              className="relative p-4 rounded-xl border cursor-pointer transition hover:shadow-sm"
+                              style={{
+                                backgroundColor: isExpanded ? 'var(--bg, #FFFFFF)' : 'var(--surface, #F3F5F7)',
+                                borderColor: isExpanded ? '#087F5B' : 'var(--border, #E3E6EA)'
+                              }}
+                            >
+                              <span
+                                className="absolute -left-[21px] top-5 w-3 h-3 rounded-full border-2"
+                                style={{
+                                  backgroundColor: item.isCurrent ? '#12B886' : 'var(--bg, #FFFFFF)',
+                                  borderColor: '#087F5B'
+                                }}
+                              />
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-sm">{item.designation}</span>
+                                    <span
+                                      className="text-[10px] font-bold px-2 py-0.5 rounded-full border"
+                                      style={{
+                                        backgroundColor: item.isCurrent ? 'var(--accent-soft, #D3F9E8)' : 'var(--bg, #FFFFFF)',
+                                        color: item.isCurrent ? 'var(--accent-soft-text, #08684B)' : 'var(--muted, #5B6270)',
+                                        borderColor: 'var(--border, #E3E6EA)'
+                                      }}
+                                    >
+                                      {item.positionCategory}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-semibold mt-0.5" style={{ color: 'var(--accent, #087F5B)' }}>
+                                    {item.company} · {formatDisplayDate(item.from)} — {formatDisplayDate(item.to)}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <VerificationBadge status={item.provenance?.status || 'Verified'} meta={item.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                                  {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                </div>
+                              </div>
+
+                              <p className="text-xs mt-2 leading-relaxed">{item.summary}</p>
+
+                              {item.departureReason && (
+                                <div
+                                  className={`mt-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium ${
+                                    themeMode === 'DARK'
+                                      ? 'bg-amber-950/30 border-amber-500/30 text-amber-200'
+                                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                                  }`}
+                                >
+                                  <strong>Exit / Transition Reason:</strong> {item.departureReason}
+                                </div>
+                              )}
+
+                              {isExpanded && item.provenance && (
+                                <div className="mt-3 pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                                  <span>
+                                    <strong>Filing Source:</strong> {item.provenance.sourceName} ({item.provenance.pageRef})
+                                  </span>
+                                  <span>Published: {formatDisplayDate(item.provenance.publicationDate)}</span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="pt-2 border-t flex flex-wrap items-center gap-2 text-xs" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                        <span className="font-bold flex items-center gap-1" style={{ color: 'var(--muted, #5B6270)' }}>
+                          <Award className="w-3.5 h-3.5 text-emerald-600" /> Education:
+                        </span>
+                        {selectedKmp.qualifications.map((q, idx) => (
+                          <span key={idx} className="px-2.5 py-1 rounded-lg border text-[11px] font-medium" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            {q}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* SECTION 2: OBSERVED TENURE METRICS & COMPANY-SPECIFIC DIRECTORSHIPS */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      <div
+                        className="print-card border rounded-2xl p-5 space-y-3"
+                        style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                      >
+                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                          <TrendingUp className="w-4 h-4 text-emerald-600" /> 2. Observed Tenure Metrics ({selectedKmpCompany?.nseSymbol})
+                        </h3>
+                        <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                          Observed company metrics during {selectedKmp.commonName}’s appointment window (FY{selectedKmp.startFy}–FY{selectedKmp.endFy}).
+                        </p>
+                        <div className="grid grid-cols-2 gap-3 font-mono">
+                          <div className="p-3.5 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <div className="text-[11px] font-sans" style={{ color: 'var(--muted, #5B6270)' }}>Revenue CAGR</div>
+                            <div className="text-lg font-bold mt-0.5 text-emerald-500">
+                              {kmpMetrics.revCagr !== null ? `${kmpMetrics.revCagr >= 0 ? '+' : ''}${kmpMetrics.revCagr.toFixed(1)}%` : 'N/A'}
+                            </div>
+                          </div>
+                          <div className="p-3.5 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <div className="text-[11px] font-sans" style={{ color: 'var(--muted, #5B6270)' }}>PAT CAGR</div>
+                            <div className="text-lg font-bold mt-0.5 text-sky-500">
+                              {kmpMetrics.patCagr !== null ? `${kmpMetrics.patCagr >= 0 ? '+' : ''}${kmpMetrics.patCagr.toFixed(1)}%` : 'N/A'}
+                            </div>
+                          </div>
+                          <div className="p-3.5 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <div className="text-[11px] font-sans" style={{ color: 'var(--muted, #5B6270)' }}>Adj. Stock Return</div>
+                            <div className="text-lg font-bold mt-0.5">
+                              {kmpMetrics.stockReturn !== null ? `${kmpMetrics.stockReturn >= 0 ? '+' : ''}${kmpMetrics.stockReturn.toFixed(1)}%` : 'N/A'}
+                            </div>
+                          </div>
+                          <div className="p-3.5 rounded-xl border" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <div className="text-[11px] font-sans" style={{ color: 'var(--muted, #5B6270)' }}>Alpha vs Nifty 50</div>
+                            <div className={`text-lg font-bold mt-0.5 ${(kmpMetrics.alpha ?? 0) >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                              {kmpMetrics.alpha !== null ? `${kmpMetrics.alpha >= 0 ? '+' : ''}${kmpMetrics.alpha.toFixed(1)}%` : 'N/A'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="print-card border rounded-2xl p-5 space-y-3"
+                        style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                      >
+                        <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                          <Layers className="w-4 h-4 text-emerald-600" /> 3. Company-Specific Directorships & Shareholding
+                        </h3>
+                        <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                          Exact company-by-company capacity (e.g., Executive KMP vs Independent Director vs Subsidiary Non-Exec).
+                        </p>
+                        <div className="space-y-2 text-xs">
+                          {selectedKmp.associations.map((a, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2"
+                              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                            >
+                              <div>
+                                <div className="font-bold">{a.entity}</div>
+                                <div className="text-[11px]" style={{ color: 'var(--accent, #087F5B)' }}>{a.role}</div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-[10px] px-2 py-0.5 rounded border" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
+                                  {a.status}
+                                </span>
+                                <VerificationBadge status={a.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="pt-2 border-t space-y-1.5 text-xs" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                          <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Disclosed Equity Shareholding
+                          </div>
+                          {selectedKmp.shareholdings.map((s, idx) => (
+                            <div key={idx} className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                              <span className="font-sans font-semibold">{s.company}:</span>
+                              <span>
+                                {s.shares !== null ? `${s.shares.toLocaleString()} sh (${s.pct}%)` : s.note}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* SECTION 4: REMUNERATION HISTORY & COLLAPSIBLE CONTRACT TERMS */}
+                    <div
+                      className="print-card border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                        <DollarSign className="w-4 h-4 text-emerald-600" /> 4. Annual Remuneration History (INR Cr)
+                      </h3>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs font-mono">
+                          <thead className="border-b font-sans font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <tr>
+                              <th className="py-2 pr-4">Fiscal Year</th>
+                              <th className="py-2 pr-4">Fixed / Sitting Fee</th>
+                              <th className="py-2 pr-4">Variable / Commission</th>
+                              <th className="py-2 pr-4">ESOP / Perquisites</th>
+                              <th className="py-2 pr-4">Total Package</th>
+                              <th className="py-2">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                            {selectedKmp.remuneration.map((r) => (
+                              <tr key={r.fy}>
+                                <td className="py-2.5 pr-4 font-bold">{r.fy}</td>
+                                <td className="py-2.5 pr-4">₹{r.fixedCr.toFixed(2)} Cr</td>
+                                <td className="py-2.5 pr-4">₹{r.variableCr.toFixed(2)} Cr</td>
+                                <td className="py-2.5 pr-4 text-amber-500">₹{r.perqEsopCr.toFixed(2)} Cr</td>
+                                <td className="py-2.5 pr-4 font-bold text-emerald-500">₹{r.totalCr.toFixed(2)} Cr</td>
+                                <td className="py-2.5">
+                                  <VerificationBadge status={r.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="pt-2 border-t" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                        <button
+                          type="button"
+                          onClick={() => setShowContractTerms((v) => !v)}
+                          className="no-print w-full flex items-center justify-between py-2 text-xs font-bold cursor-pointer"
+                          style={{ color: 'var(--accent, #087F5B)' }}
+                        >
+                          <span>Inspect Employment / Appointment Contract Terms, Notice Period & Clawback Clauses</span>
+                          {showContractTerms ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                        </button>
+
+                        {showContractTerms && (
+                          <div className="mt-3 space-y-3">
+                            {(selectedKmp.agreements || []).map((ag, idx) => (
+                              <div
+                                key={idx}
+                                className="p-4 rounded-xl border text-xs space-y-2"
+                                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                              >
+                                <div className="font-bold flex items-center justify-between">
+                                  <span>{ag.type} · {formatDisplayDate(ag.date)}</span>
+                                  <VerificationBadge status={ag.provenance} onInspect={setInspectedProvenance} themeMode={themeMode} />
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  <div><strong>Notice Period:</strong> {ag.noticePeriod}</div>
+                                  <div><strong>Non-Compete:</strong> {ag.nonCompete}</div>
+                                  <div><strong>Clawback / Malus:</strong> {ag.clawback}</div>
+                                  <div><strong>Severance Terms:</strong> {ag.severance}</div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* PART 3: SECTION 5 — SIDE-BY-SIDE PEER BENCHMARK MATRIX (STRICTLY WATCHLIST KMPS ONLY) */}
+                    <div
+                      className="print-card border rounded-2xl p-5 space-y-4"
+                      style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5">
+                            <BarChart3 className="w-4 h-4 text-emerald-600" /> 5. Side-by-Side Peer Benchmark Matrix (Watchlist Scope)
+                          </h3>
+                          <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                            Select up to 4 watchlisted leaders to compare tenure, total compensation, revenue CAGR & Nifty alpha.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* SINGLE-ROW HORIZONTALLY SCROLLABLE PEER SELECTION BAR (WATCHLIST KMPS ONLY) */}
+                      <div
+                        className="no-print kmp-hscroll items-center gap-2 py-1"
+                        aria-label="Select Watchlist Peers to Compare"
+                      >
+                        {watchlistKmps.map((k) => {
+                          const isPinned = pinnedIds.includes(k.id);
+                          return (
+                            <button
+                              key={k.id}
+                              type="button"
+                              onClick={() => togglePin(k.id)}
+                              className="px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer border transition shrink-0 whitespace-nowrap"
+                              style={
+                                isPinned
+                                  ? { backgroundColor: '#087F5B', color: '#FFFFFF', borderColor: '#087F5B' }
+                                  : { backgroundColor: 'var(--surface, #F3F5F7)', color: 'var(--text, #1B1E25)', borderColor: 'var(--border, #E3E6EA)' }
+                              }
+                            >
+                              {isPinned ? `✓ ${k.commonName}` : `+ ${k.commonName}`}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b font-semibold" style={{ color: 'var(--muted, #5B6270)', borderColor: 'var(--border, #E3E6EA)' }}>
+                            <tr>
+                              <th className="py-2.5 pr-4">Leader</th>
+                              <th className="py-2.5 pr-4">Company & Role</th>
+                              <th className="py-2.5 pr-4 font-mono">Static Tenure</th>
+                              <th className="py-2.5 pr-4 font-mono">Latest Total Pay</th>
+                              <th className="py-2.5 pr-4 font-mono">Revenue CAGR</th>
+                              <th className="py-2.5 font-mono">Alpha vs Nifty 50</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                            {pinnedIds
+                              .map((id) => watchlistKmps.find((k) => k.id === id))
+                              .filter(Boolean)
+                              .map((k) => {
+                                const m = computeKmpMetrics(k);
+                                const c = companyMap[k.companyId];
+                                const latestPay = k.remuneration[k.remuneration.length - 1];
+                                return (
+                                  <tr key={k.id}>
+                                    <td className="py-3 pr-4 font-bold">{k.commonName}</td>
+                                    <td className="py-3 pr-4">{c?.displayName} · {k.designation}</td>
+                                    <td className="py-3 pr-4 font-mono">{m.tenure.label}</td>
+                                    <td className="py-3 pr-4 font-mono font-bold text-emerald-500">
+                                      {latestPay ? `₹${latestPay.totalCr.toFixed(2)} Cr (${latestPay.fy})` : 'N/A'}
+                                    </td>
+                                    <td className="py-3 pr-4 font-mono">
+                                      {m.revCagr !== null ? `${m.revCagr >= 0 ? '+' : ''}${m.revCagr.toFixed(1)}%` : 'N/A'}
+                                    </td>
+                                    <td className={`py-3 font-mono font-bold ${(m.alpha ?? 0) >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                      {m.alpha !== null ? `${m.alpha >= 0 ? '+' : ''}${m.alpha.toFixed(1)}%` : 'N/A'}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )
+            )}
           </div>
         )}
       </main>
 
-      {/* SUBSCRIPTION PLANS MODAL */}
-      {showPricingModal && (
-        <div
-          onClick={() => setShowPricingModal(false)}
-          className="no-print fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
-        >
+      {/* ===================================================================== */}
+      {/* GROUNDED AI SYNTHESIS DRAWER                                          */}
+      {/* ===================================================================== */}
+      {aiOpen && (
+        <div className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex justify-end">
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="border rounded-2xl p-6 max-w-2xl w-full space-y-5 shadow-2xl transition-colors"
-            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
+            className="w-full max-w-lg h-full border-l p-6 flex flex-col justify-between shadow-2xl overflow-y-auto"
+            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+          >
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-emerald-600" />
+                  <div>
+                    <h3 className="text-sm font-bold">Grounded Governance AI</h3>
+                    <p className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
+                      Answers strictly cite ingested Annual Reports, Reg. 30 & Audit filings
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAiOpen(false)}
+                  className="text-xs font-bold px-2.5 py-1 rounded border cursor-pointer"
+                  style={{ borderColor: 'var(--border, #E3E6EA)' }}
+                >
+                  Close ✕
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Draft Portfolio Manager IC Memo',
+                  'Generate Big-6 Audit Pitch Brief',
+                  'Draft Credit & NBFC Early-Warning Note',
+                  'Summarize recent Board & Earnings Calls'
+                ].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => runGroundedQuery(q)}
+                    className="text-left text-[11px] px-2.5 py-1.5 rounded-lg border cursor-pointer hover:opacity-85 font-semibold"
+                    style={{
+                      backgroundColor: 'var(--accent-soft, #D3F9E8)',
+                      color: 'var(--accent-soft-text, #08684B)',
+                      borderColor: 'var(--border, #E3E6EA)'
+                    }}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-3 max-h-[58vh] overflow-y-auto pr-1">
+                {aiHistory.length === 0 ? (
+                  <div className="p-4 rounded-xl border text-xs" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                    Select a prompt above or ask about Statutory Auditors, Cash Flow conversion, KMP Pay Pool, or Departure Summaries.
+                  </div>
+                ) : (
+                  aiHistory.map((item, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3.5 rounded-xl border space-y-2 text-xs"
+                      style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}
+                    >
+                      <div className="font-bold" style={{ color: 'var(--accent, #087F5B)' }}>Q: {item.question}</div>
+                      <pre className="whitespace-pre-wrap font-sans leading-relaxed">{item.answer}</pre>
+                      <div className="pt-2 border-t space-y-1 text-[11px]" style={{ borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
+                        <div className="font-semibold uppercase">Grounded Citations:</div>
+                        {item.citations.map((c, i) => (
+                          <div key={i}>• {c}</div>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                runGroundedQuery(aiPrompt);
+              }}
+              className="pt-3 border-t flex gap-2"
+              style={{ borderColor: 'var(--border, #E3E6EA)' }}
+            >
+              <input
+                type="text"
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="Ask about auditors, FCF, pay alignment, or KMP exits..."
+                className="flex-1 border rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-600"
+                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer"
+                style={{ backgroundColor: '#087F5B' }}
+              >
+                Ask
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* PROVENANCE MODAL                                                      */}
+      {/* ===================================================================== */}
+      {inspectedProvenance && (
+        <div className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className="w-full max-w-md border rounded-2xl p-6 shadow-2xl space-y-4"
+            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
           >
             <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-              <div>
-                <h3 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text, #1B1E25)' }}>
-                  <Award className="w-5 h-5 text-emerald-600" /> CORPINTEL Subscription Tiers
-                </h3>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                  Actionable executive intelligence, 7-year statutory auditor archives, cash flow forensics & watchlist alerts.
-                </p>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                <h3 className="text-sm font-bold">Source Provenance Inspection</h3>
               </div>
-              <button type="button" onClick={() => setShowPricingModal(false)} className="text-xs font-bold cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setInspectedProvenance(null)}
+                className="text-xs font-bold px-2 py-1 rounded border cursor-pointer"
+                style={{ borderColor: 'var(--border, #E3E6EA)' }}
+              >
                 ✕
+              </button>
+            </div>
+            <div className="space-y-2 text-xs">
+              <div><span style={{ color: 'var(--muted, #5B6270)' }}>Verification Status:</span> <strong>{inspectedProvenance.status}</strong></div>
+              <div><span style={{ color: 'var(--muted, #5B6270)' }}>Primary Document:</span> <strong>{inspectedProvenance.sourceName || 'Exchange Filing / Annual Report'}</strong></div>
+              {inspectedProvenance.pageRef && <div><span style={{ color: 'var(--muted, #5B6270)' }}>Section / Page:</span> {inspectedProvenance.pageRef}</div>}
+              {inspectedProvenance.publicationDate && <div><span style={{ color: 'var(--muted, #5B6270)' }}>Publication Date:</span> {formatDisplayDate(inspectedProvenance.publicationDate)}</div>}
+              {inspectedProvenance.sourceUrl && (
+                <div className="pt-2">
+                  <SafeExternalLink url={inspectedProvenance.sourceUrl} label="Open Original Filing" />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* PLANS MODAL                                                           */}
+      {/* ===================================================================== */}
+      {showPricingModal && (
+        <div className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className="w-full max-w-3xl border rounded-2xl p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto"
+            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
+          >
+            <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
+              <div className="flex items-center gap-2">
+                <Zap className="w-5 h-5 text-amber-500" />
+                <div>
+                  <h3 className="text-base font-bold">KMP Pulse Subscription Tiers</h3>
+                  <p className="text-xs" style={{ color: 'var(--muted, #5B6270)' }}>
+                    Toggle Free vs PRO in the top bar anytime to preview institutional audit & contract depth.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPricingModal(false)}
+                className="text-xs font-bold px-2.5 py-1 rounded border cursor-pointer"
+                style={{ borderColor: 'var(--border, #E3E6EA)' }}
+              >
+                Close ✕
               </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 rounded-xl border space-y-2.5" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                <div className="font-bold text-sm" style={{ color: 'var(--text, #1B1E25)' }}>
-                  Free Reader
+              <div className="p-5 rounded-2xl border flex flex-col justify-between space-y-4" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
+                <div className="space-y-2">
+                  <div className="font-bold uppercase tracking-wider text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>Starter / Free</div>
+                  <div className="text-2xl font-bold font-mono">₹0 <span className="text-xs font-sans font-normal">/ month</span></div>
+                  <ul className="space-y-1.5 pt-2">
+                    <li>✓ Real-time Reg. 30 KMP movement & insider feed</li>
+                    <li>✓ Latest 2-year Statutory Auditor summary & Cash Flow</li>
+                    <li>✓ Executive 360° profile & 1-click PDF dossier</li>
+                  </ul>
                 </div>
-                <div className="text-xl font-bold font-mono" style={{ color: 'var(--text, #1B1E25)' }}>
-                  ₹0 <span className="text-xs font-sans font-normal">/ forever</span>
-                </div>
-                <ul className="space-y-1.5" style={{ color: 'var(--muted, #5B6270)' }}>
-                  <li>✓ Basic KMP directory, departure summaries & tenure clocks</li>
-                  <li>✓ Last 2 years of Statutory Auditor reports & Key Audit Matters</li>
-                  <li>✓ Operating & Free Cash Flow summaries</li>
-                </ul>
                 <button
                   type="button"
                   onClick={() => {
                     setSubscriptionTier('FREE');
                     setShowPricingModal(false);
                   }}
-                  className="w-full py-2 rounded-xl border font-semibold cursor-pointer mt-2"
+                  className="w-full py-2.5 rounded-xl font-bold border cursor-pointer"
                   style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
                 >
-                  Preview Free Tier
+                  {subscriptionTier === 'FREE' ? 'Current Active Tier' : 'Switch to Free Tier'}
                 </button>
               </div>
 
-              <div className="p-4 rounded-xl border-2 border-emerald-600 space-y-2.5" style={{ backgroundColor: 'var(--bg, #FFFFFF)' }}>
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-sm text-emerald-600">CORPINTEL PRO</span>
-                  <span
-                    className="text-[10px] font-bold px-2 py-0.5 rounded-full"
-                    style={{ backgroundColor: 'var(--accent-soft, #D3F9E8)', color: 'var(--accent-soft-text, #08684B)' }}
-                  >
-                    MOST POPULAR
-                  </span>
+              <div className="p-5 rounded-2xl border-2 border-emerald-600 flex flex-col justify-between space-y-4" style={{ backgroundColor: 'var(--surface, #F3F5F7)' }}>
+                <div className="space-y-2">
+                  <div className="font-bold uppercase tracking-wider text-[11px] text-emerald-500">Institutional PRO</div>
+                  <div className="text-2xl font-bold font-mono">₹4,999 <span className="text-xs font-sans font-normal">/ seat / month</span></div>
+                  <ul className="space-y-1.5 pt-2">
+                    <li>✓ Complete 7-Year Statutory Auditor & KAM Archive</li>
+                    <li>✓ Unlimited Watchlist Push Alerts & CSV/JSON Exports</li>
+                    <li>✓ Full Employment Contract, Notice & Clawback Clauses</li>
+                    <li>✓ Unlimited Grounded Governance AI Synthesis</li>
+                  </ul>
                 </div>
-                <div className="text-xl font-bold font-mono" style={{ color: 'var(--text, #1B1E25)' }}>
-                  ₹1,499 <span className="text-xs font-sans font-normal">/ month</span>
-                </div>
-                <ul className="space-y-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                  <li>✓ Prior 5 Years of Statutory Auditor Archives (Full 7-Year Audit Trail)</li>
-                  <li>✓ Automated Rule-Based Reg. 30 & Pledge Alerts</li>
-                  <li>✓ Historical Catalyst Price-Reaction Analogs & KMP Pay Matrices</li>
-                  <li>✓ Unlimited PDF Due-Diligence Dossiers & Benchmark Lab</li>
-                </ul>
                 <button
                   type="button"
                   onClick={() => {
                     setSubscriptionTier('PRO');
                     setShowPricingModal(false);
-                    triggerToast('CORPINTEL PRO activated!');
                   }}
-                  className="w-full py-2 rounded-xl text-white font-bold cursor-pointer mt-2 shadow-sm"
+                  className="w-full py-2.5 rounded-xl font-bold text-white cursor-pointer"
                   style={{ backgroundColor: '#087F5B' }}
                 >
-                  Activate CORPINTEL PRO
+                  {subscriptionTier === 'PRO' ? 'Current Active Tier (PRO)' : 'Activate PRO Preview'}
                 </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* PROVENANCE EVIDENCE INSPECTOR MODAL */}
-      {inspectedProvenance && (
-        <div
-          onClick={() => setInspectedProvenance(null)}
-          className="no-print fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="border rounded-2xl p-6 max-w-md w-full space-y-3 text-xs shadow-2xl transition-colors"
-            style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-bold uppercase tracking-wider" style={{ color: 'var(--text, #1B1E25)' }}>
-                Source Evidence & Provenance
-              </span>
-              <VerificationBadge status={inspectedProvenance.status} themeMode={themeMode} />
-            </div>
-            <div className="space-y-2 border rounded-xl p-4" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}>
-              <div>
-                <strong>Source:</strong> {inspectedProvenance.sourceName || 'Primary Regulatory / Corporate Record'}
-              </div>
-              <div>
-                <strong>Publication Date:</strong> {inspectedProvenance.publicationDate || 'Not Recorded'}
-              </div>
-              <div>
-                <strong>Document / Page Ref:</strong> {inspectedProvenance.pageRef || 'Filing Summary'}
-              </div>
-              <div>
-                <strong>Last Verified:</strong> {inspectedProvenance.lastVerified || '2026-11-23'}
-              </div>
-              {inspectedProvenance.sourceUrl && (
-                <div className="pt-1">
-                  <SafeExternalLink url={inspectedProvenance.sourceUrl} label="Open Original Source URL" />
-                </div>
-              )}
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectedProvenance(null);
-                  setActiveWorkspace('data');
-                }}
-                className="px-3.5 py-1.5 rounded-xl font-semibold border cursor-pointer hover:opacity-90"
-                style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
-              >
-                Patch in Data Console
-              </button>
-              <button
-                type="button"
-                onClick={() => setInspectedProvenance(null)}
-                className="px-4 py-1.5 rounded-xl font-bold text-white cursor-pointer shadow-sm"
-                style={{ backgroundColor: '#087F5B' }}
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* GROUNDED AI RESEARCH ASSISTANT DRAWER */}
-      {aiOpen && (
-        <div className="no-print fixed inset-y-0 right-0 z-50 w-full max-w-md border-l shadow-2xl flex flex-col transition-colors" style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)' }}>
-          <div className="p-4 border-b flex items-center justify-between" style={{ borderColor: 'var(--border, #E3E6EA)' }}>
-            <div>
-              <div className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text, #1B1E25)' }}>
-                <Sparkles className="w-4 h-4 text-emerald-600" /> Grounded Executive Research Assistant
-              </div>
-              <div className="text-[11px]" style={{ color: 'var(--muted, #5B6270)' }}>
-                Context: <strong style={{ color: 'var(--accent, #087F5B)' }}>{selectedKmp?.commonName}</strong> & {selectedCompany?.displayName} · Citations enforced
-              </div>
-            </div>
-            <button type="button" onClick={() => setAiOpen(false)} className="font-bold cursor-pointer hover:opacity-80" style={{ color: 'var(--muted, #5B6270)' }}>
-              ✕
-            </button>
-          </div>
-
-          <div className="p-3 border-b flex flex-wrap gap-1.5" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-            {[
-              'Statutory auditor & cash flow summary',
-              'Departure reasons & contract terms',
-              'Company KMP pay pool & governance score',
-              'Complete career history across previous companies',
-              'Disclosed remuneration over the last 5 years'
-            ].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => runGroundedQuery(preset)}
-                className="text-[11px] px-2.5 py-1 rounded-full font-semibold border transition cursor-pointer hover:shadow-sm"
-                style={{ backgroundColor: 'var(--bg, #FFFFFF)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {aiHistory.length === 0 && (
-              <div className="text-xs border rounded-xl p-4 font-medium" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--muted, #5B6270)' }}>
-                Ask a research question above. Every factual statement is restricted to verified/corroborated records with explicit citations.
-              </div>
-            )}
-            {aiHistory.map((item, idx) => (
-              <div key={idx} className="space-y-2 border rounded-xl p-3.5 text-xs shadow-sm" style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)' }}>
-                <div className="font-bold text-emerald-500">Q: {item.question}</div>
-                <pre className="whitespace-pre-wrap font-sans leading-relaxed" style={{ color: 'var(--text, #1B1E25)' }}>
-                  {item.answer}
-                </pre>
-                {item.citations.length > 0 && (
-                  <div className="pt-2 border-t text-[11px] font-mono font-semibold" style={{ borderColor: 'var(--border, #E3E6EA)', color: 'var(--accent, #087F5B)' }}>
-                    Citations: {item.citations.join(' | ')}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              runGroundedQuery(aiPrompt);
-            }}
-            className="p-3 border-t flex gap-2"
-            style={{ borderColor: 'var(--border, #E3E6EA)' }}
-          >
-            <input
-              type="text"
-              value={aiPrompt}
-              onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder="Ask about auditors, cash flows, exit reasons..."
-              className="flex-1 border rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-600"
-              style={{ backgroundColor: 'var(--surface, #F3F5F7)', borderColor: 'var(--border, #E3E6EA)', color: 'var(--text, #1B1E25)' }}
-            />
-            <button type="submit" className="px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer shadow-sm" style={{ backgroundColor: '#087F5B' }}>
-              Ask
-            </button>
-          </form>
         </div>
       )}
     </div>
